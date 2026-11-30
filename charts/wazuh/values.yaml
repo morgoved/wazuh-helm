@@ -500,6 +500,7 @@ dashboard:
     extraIngresses: []
     extraEgresses: []
   ## @param dashboard.service.type Type of the created service.
+  ## @param dashboard.service.labels Labels of the created service.
   ## @param dashboard.service.annotations Annotations of the created service.
   ## @param dashboard.service.httpPort Port for the http endpoint.
   ## @param dashboard.service.nodePort Node port of the service, only used when type is NodePort.
