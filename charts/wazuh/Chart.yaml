@@ -2,12 +2,18 @@ apiVersion: v2
 name: wazuh
 description: Wazuh is a free and open source security platform that unifies XDR and SIEM protection for endpoints and cloud workloads.
 type: application
-appVersion: 4.14.10
-version: 2.5.5
+appVersion: 4.14.11
+version: 2.5.6
 annotations:
   artifacthub.io/prerelease: "false"
   artifacthub.io/category: security
   artifacthub.io/changes: |
+    - kind: changed
+      description: "Update Wazuh manager, indexer and dashboard images to 4.14.11"
+    - kind: removed
+      description: "Drop the df -P localfile from the default ossec.conf, following upstream 4.14.11 (re-add it through wazuh.master.extraConf / wazuh.worker.extraConf to keep the disk-usage alerts)"
+    - kind: changed
+      description: "Sync the bundled internal_options.conf with upstream 4.14.11 (adds rootcheck.max_pid=32768, the default)"
     - kind: fixed
       description: "Accept dashboard Service labels in the values schema and render a valid Service with the default empty labels map"
     - kind: changed
