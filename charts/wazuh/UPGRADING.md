@@ -1,5 +1,38 @@
 # Upgrading
 
+## 2.5.5 → 2.5.6
+
+The default manager, indexer and dashboard images move from Wazuh 4.14.10 to
+[4.14.11](https://documentation.wazuh.com/current/release-notes/release-4-14-11.html).
+If your values pin these image tags, update all three to `4.14.11` as well.
+
+No values change is required, except for the `df -P` change below. The release also
+changes some Wazuh behavior that the chart does not control; see the release notes above
+for details. Two are worth checking first: Windows Eventchannel `win.eventdata` field
+names lose their spaces (custom rules and dashboards that use the old names need
+updating), and the AWS module re-reads some recent S3 logs once, which can duplicate events.
+
+Following [upstream](https://github.com/wazuh/wazuh/issues/41441), the chart's default
+`ossec.conf` (master and worker) no longer runs `df -P` every 360 seconds, so the
+disk-usage output and the alerts built on it (for example rule 531, "Partition usage
+reached 100%") stop after the upgrade. To keep them, set this in both
+`wazuh.master.extraConf` and `wazuh.worker.extraConf`:
+
+```xml
+<localfile>
+  <log_format>command</log_format>
+  <command>df -P</command>
+  <frequency>360</frequency>
+</localfile>
+```
+
+Releases that already replace the whole file through `wazuh.masterConf` or `wazuh.workerConf`
+are not affected.
+
+The image changes restart the affected pods according to their update strategies;
+allow for service interruptions during the upgrade. The separately maintained
+`kinseii/wazuh-agent:4.14.1` image is unchanged.
+
 ## 2.5.2 → 2.5.3
 
 The default manager, indexer and dashboard images move from Wazuh 4.14.9 to
