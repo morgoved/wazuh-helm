@@ -87,12 +87,12 @@ spec:
               value: {{ or .Values.agent.joinManager.workerHost (printf "%s-manager-worker.%s.svc.cluster.local" (include "wazuh.fullname" .) .Release.Namespace) }}
             - name: WAZUH_REGISTRATION_SERVER
               value: {{ or .Values.agent.joinManager.managerHost (printf "%s.%s.svc.cluster.local" (include "wazuh.fullname" .) .Release.Namespace) }}
-            {{- if .Values.wazuh.authd.enabled }}
+            {{- if .Values.wazuh.manager.enrollmentPassword }}
             - name: WAZUH_REGISTRATION_PASSWORD
               valueFrom:
                 secretKeyRef:
-                  name: {{ .Values.wazuh.authd.existingSecret | default "wazuh-authd-pass" }}
-                  key: authd.pass
+                  name: {{ include "wazuh.credentials.secretName" . | quote }}
+                  key: WAZUH_ENROLLMENT_PASSWORD
             {{- end }}
             - name: JOIN_MANAGER_PROTOCOL
               value: {{ .Values.agent.joinManager.scheme }}
@@ -100,6 +100,16 @@ spec:
               value: {{ or .Values.agent.joinManager.managerHost (printf "%s.%s.svc.cluster.local" (include "wazuh.fullname" .) .Release.Namespace) }}
             - name: JOIN_MANAGER_WORKER_HOST
               value: {{ or .Values.agent.joinManager.workerHost (printf "%s-manager-worker.%s.svc.cluster.local" (include "wazuh.fullname" .) .Release.Namespace) }}
+            {{- if .Values.wazuh.enabled }}
+            # Bundled manager: the API superuser of Wazuh 5.0.
+            - name: JOIN_MANAGER_USER
+              value: wazuh
+            - name: JOIN_MANAGER_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "wazuh.credentials.secretName" . | quote }}
+                  key: WAZUH_MANAGER_API_PASSWORD
+            {{- else }}
             - name: JOIN_MANAGER_USER
               valueFrom:
                 secretKeyRef:
@@ -110,6 +120,7 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.agent.apiCred.existingSecret | default "wazuh-api-cred" }}
                   key: API_PASSWORD
+            {{- end }}
             - name: JOIN_MANAGER_API_PORT
               value: {{ .Values.agent.joinManager.apiPort | quote }}
             - name: JOIN_MANAGER_PORT

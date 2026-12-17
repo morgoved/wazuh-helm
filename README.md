@@ -1,7 +1,7 @@
 # wazuh-kubernetes-helm-chart
 
-![Version: 2.5.6](https://img.shields.io/badge/Version-2.5.6-informational?style=flat-square)
-![AppVersion: 4.14.11](https://img.shields.io/badge/AppVersion-4.14.11-informational?style=flat-square)
+![Version: 3.0.0](https://img.shields.io/badge/Version-3.0.0-informational?style=flat-square)
+![AppVersion: 5.0.0](https://img.shields.io/badge/AppVersion-5.0.0-informational?style=flat-square)
 [![Artifact Hub](https://img.shields.io/endpoint?url=https://artifacthub.io/badge/repository/wazuh-helm-morgoved)](https://artifacthub.io/packages/search?repo=wazuh-helm-morgoved)
 
 Wazuh is a centralized Security Information and Event Management (SIEM) platform offering vulnerability intelligence and threat monitoring capabilities.
@@ -10,34 +10,26 @@ Wazuh is a centralized Security Information and Event Management (SIEM) platform
 
 To generate the necessary certificates, refer to the instructions available [here](https://github.com/wazuh/wazuh-kubernetes/blob/master/instructions.md).
 
-### Retrieving Hashes
+### Credentials
 
-To retrieve hashes, execute the following command:
-
-```bash
-docker run --rm -ti wazuh/wazuh-indexer:4.14.11 bash /usr/share/wazuh-indexer/plugins/opensearch-security/tools/hash.sh
-```
+Chart 3.x (Wazuh 5.0) has no default credentials. Every component reads them from one Secret:
+set `credentials.existingSecret` (see [example/credentials-secret.yaml](./charts/wazuh/example/credentials-secret.yaml))
+or every `credentials.*` value. No bcrypt hashes are needed: the indexer digests its passwords itself.
+See [Credentials](./charts/wazuh/README.md#credentials).
 
 ### Automatic Configuration Updates
 
 Any changes made to the indexer configuration or secrets will be automatically applied via job hooks. The [`reloader`](https://artifacthub.io/packages/helm/cloudnativeapp/reloader) monitors for updates to ensure seamless application of changes. For a practical example of a production configuration, check the example folder.
 
-### External indexer users (Argo CD / External Secrets)
-
-Set `indexer.config.internalUsersExistingSecret` to mount a complete `internal_users.yml`
-from an external Secret in both the indexer and its securityadmin Job. The chart keeps the
-other security files and does not render user hashes in this mode. See the
-[configuration example](./charts/wazuh/README.md#external-internal-users-argo-cd--external-secrets)
-and [migration notes](./charts/wazuh/UPGRADING.md#251--252).
-Updating that Secret alone does not rerun securityadmin: a fresh hook Job is needed to apply users.
-
 ### Compatibility
 
-The default manager, indexer and dashboard image version is 4.14.11. See
-[UPGRADING.md](./charts/wazuh/UPGRADING.md#255--256) before upgrading an existing release. Please note:
+The default manager, indexer and dashboard image version is 5.0.0. **A 2.x release (Wazuh 4.x)
+cannot be upgraded in place**: install 3.0.0 as a new release and move the agents with Wazuh's
+identity migration, see [UPGRADING.md](./charts/wazuh/UPGRADING.md#2x--300-wazuh-50). 4.x agents
+keep working against the 5.0 managers on port 1514; 5.0 agents use 1517.
 
 Wazuh supports only a single master node and multiple worker nodes. Although the configuration is prepared for a multi-master setup, Wazuh does not currently support this feature.
-All XML configuration files are automatically updated through init containers.
+The manager configuration (`wazuh-manager.conf`) is rendered by the chart and validated by the manager against the Wazuh 5.0 schema.
 
 ### Gateway API support
 
@@ -52,14 +44,6 @@ Edge TLS (client to Gateway) and backend TLS (Gateway to the dashboard Service) 
 
 - `dashboard.gateway.tls.*` controls edge TLS. By default the chart creates a cert-manager `Certificate` for it; set `dashboard.gateway.tls.certificate.create: false` and `dashboard.gateway.tls.secretName` to reuse an existing Secret instead.
 - `dashboard.gateway.backendTLS.caCertificateRef.name` is required when both `dashboard.gateway.enabled` and `dashboard.enable_ssl` are true. It must name an existing `ConfigMap` (key `ca.crt`) trusted to validate the dashboard's own TLS certificate — this is decoupled from the chart's internal `dashboard-tls` Secret so any CA distribution mechanism (e.g. `trust-manager`) can be used.
-
-### Syslog
-
-The workers receive syslog on port 514 over the transports listed in `wazuh.syslog.protocols` (`tcp` by default, `udp` or both). The listener, the worker Service and NetworkPolicy, and the LoadBalancer (when `wazuh.loadBalancer.ports` lists `syslog-tcp`/`syslog-udp`, or is empty) all follow that list. `wazuh.syslog.networkPolicyFrom` restricts which sources the worker NetworkPolicy lets reach 514 (any by default). See [Receiving syslog](./charts/wazuh/README.md#receiving-syslog) for the configuration, and [UPGRADING.md](./charts/wazuh/UPGRADING.md#21x--220) for the changes from 2.1.x and the steps needed when adding or removing a protocol on an existing release.
-
-### Ruleset reload
-
-After an upgrade that changes `wazuh.localRules` or `wazuh.localDecoder`, the workers keep running the previous ruleset: they start analysisd before the cluster sync delivers the new files. `wazuh.rulesetReload.enabled` (with `autoreload.enabled`) adds a post-upgrade Job, also an Argo CD `PostSync` hook, that reloads the ruleset once and waits until every node has reloaded it and runs the master's rules and decoders. See [Reloading the ruleset after upgrades](./charts/wazuh/README.md#reloading-the-ruleset-after-upgrades).
 
 ### Contributing
 
