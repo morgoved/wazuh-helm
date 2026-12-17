@@ -1100,12 +1100,37 @@ wazuh:
       pod: {} # @schema additionalProperties: true; skipProperties: true
       container: {} # @schema additionalProperties: true; skipProperties: true
 
+## Wazuh 5.0 agent on every node, monitoring the node (not its own container). It runs the
+## official wazuh/wazuh-agent image with the chart's entrypoint (files/agent/agent.sh): without
+## a key it mints a single-use enrollment token on the master API and enrolls over the workers'
+## HTTPS listener (1517). Its /var/ossec/etc lives on a hostPath (agent.stateHostPath), so a
+## restarted pod keeps its id instead of enrolling a duplicate. The node is mounted read-only at
+## /host plus its package databases and /etc/os-release, and the pod shares the node's PID
+## namespace. Limits: FIM and log paths carry the /host prefix; rootcheck, SCA and active
+## response would check the container and are off; without agent.hostNetwork the network and
+## port inventory is the pod's.
 agent:
-  ## @param agent.enabled Enable the agent DaemonSet. Off by default: its community 4.x agent image registers through the Wazuh API with a request 5.0 refuses (405).
+  ## @param agent.enabled Enable the agent DaemonSet.
   enabled: false
 
-  ## @param agent.namePrefix Prefix for the agent name.
+  ## @param agent.namePrefix Prefix for the agent name; the name is the prefix plus the node name.
   namePrefix: ""
+
+  ## @param agent.groups Comma-separated agent groups to enroll into (empty: default group).
+  groups: ""
+
+  ## @param agent.stateHostPath Node directory holding the agent's /var/ossec/etc (identity). Empty: /var/lib/<namespace>-<fullname>-agent.
+  stateHostPath: ""
+
+  ## On the host network the agents reach the master API from node addresses, which the master
+  ## NetworkPolicy must allow: wazuh.master.networkPolicy.extraIngresses with an ipBlock, or a
+  ## policy of the CNI where it does not match node addresses in ipBlocks (Cilium). See
+  ## "Host network" in the README.
+  ## @param agent.hostNetwork Share the node's network namespace (node interfaces, addresses, ports and hostname in the inventory). The master NetworkPolicy must then allow the nodes on the API port, see the README.
+  hostNetwork: false
+
+  ## @param agent.priorityClassName Priority class of the agent pods.
+  priorityClassName: ""
 
   ## @param agent.serviceAccount.create defines wazuh agent serviceAccount.
   ## @param agent.serviceAccount.annotations Annotations for the service account
@@ -1127,15 +1152,40 @@ agent:
       - agent
       - wazuh_modules
 
-  ## @param agent.service.port Port for the service.
-  ## @param agent.service.type Type of the created service.
-  ## @param agent.service.annotations Annotations of the created service.
-  ## @param agent.service.nodePort Node port of the service, only used when type is NodePort.
-  service:
-    port: 5000
-    type: ClusterIP
-    annotations: {} # @schema additionalProperties: true; skipProperties: true
-    nodePort: null # @schema type: [integer, null]
+  ## @param agent.syscollector.interval How often syscollector inventories the node.
+  syscollector:
+    interval: 1h
+
+  ## @param agent.fim.enabled File integrity monitoring of node paths.
+  ## @param agent.fim.frequency Seconds between FIM scans.
+  ## @param agent.fim.directories Node directories to monitor (under /host).
+  ## @param agent.fim.ignore Paths FIM ignores.
+  fim:
+    enabled: true
+    frequency: 43200
+    directories:
+      - /host/etc,/host/usr/bin,/host/usr/sbin,/host/boot
+    ignore:
+      - /host/etc/mtab
+      - /host/etc/adjtime
+      - /host/etc/random-seed
+      - /host/etc/kubernetes/manifests/.kubelet-keys
+
+  ## @param agent.sca.enabled Security configuration assessment. Off: its policies check the agent container, not the node.
+  sca:
+    enabled: false
+
+  ## One list for every distribution: a file that is not on a node when its agent starts is left
+  ## out of that agent's configuration (the pod logs one line naming it), so auth.log and syslog
+  ## are collected on Debian-family nodes, secure and messages on RHEL-family ones. Wildcard and
+  ## strftime patterns are passed to the agent unchanged. Restart the pod to pick up a file
+  ## created later.
+  ## @param agent.localfiles Node log files collected in syslog format (paths under /host). Files missing on a node are left out there.
+  localfiles:
+    - /host/var/log/auth.log
+    - /host/var/log/syslog
+    - /host/var/log/secure
+    - /host/var/log/messages
 
   ## @param agent.labels Extra labels for the agent.
   labels: {} # @schema additionalProperties: true; skipProperties: true
@@ -1149,18 +1199,18 @@ agent:
   ## @param agent.extraPodLabels Extra labels to add to the agent pods.
   extraPodLabels: {} # @schema additionalProperties: true; skipProperties: true
 
-  ## @param agent.images.repository Repository
+  ## @param agent.images.repository Repository (official Wazuh 5.0 agent image, amd64 and arm64)
   ## @param agent.images.tag Tag
   ## @param agent.images.pullPolicy Pull Policy
   images:
-    repository: kinseii/wazuh-agent
-    tag: "4.14.1"
+    repository: wazuh/wazuh-agent
+    tag: "5.0.0"
     pullPolicy: IfNotPresent
 
-  ## @param agent.podSecurityContext Additional capabilities.
+  ## @param agent.podSecurityContext Pod security context.
   podSecurityContext: {} # @schema additionalProperties: true; skipProperties: true
 
-  ## @skip agent.securityContext
+  ## @skip agent.securityContext Container security context. Privileged so it can read every node process (/proc) and root-only node files.
   securityContext: # @schema additionalProperties: true; skipProperties: true
     privileged: true
 
@@ -1168,10 +1218,10 @@ agent:
   resources: # @schema additionalProperties: true; skipProperties: true
     requests:
       cpu: 50m
-      memory: 64Mi
-    limits:
-      cpu: 100m
       memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
 
   ## @param agent.nodeSelector nodeSelector
   nodeSelector: {} # @schema additionalProperties: true; skipProperties: true
@@ -1179,57 +1229,46 @@ agent:
   ## @param agent.affinity affinity
   affinity: {} # @schema additionalProperties: true; skipProperties: true
 
-  ## @param agent.tolerations tolerations
-  tolerations: []
+  ## @skip agent.tolerations The default runs the agent on every node, control planes included.
+  tolerations: # @schema item: object; itemProperties: {key: {type: string}, operator: {type: string}, value: {type: string}, effect: {type: string}, tolerationSeconds: {type: integer}}
+    - operator: Exists
 
-  ## @param agent.dnsPolicy DNS policy for the pod.
+  ## @param agent.dnsPolicy DNS policy for the pod. Empty: ClusterFirst, or ClusterFirstWithHostNet with agent.hostNetwork.
   dnsPolicy: ""
 
   ## @param agent.dnsConfig DNS configuration for the pod.
   dnsConfig: {} # @schema additionalProperties: true; skipProperties: true
 
-  ## @skip agent.joinManager
+  ## @param agent.joinManager.managerHost Host of the master API that mints enrollment tokens. Empty: the bundled master Service.
+  ## @param agent.joinManager.apiPort Port of the master API at agent.joinManager.managerHost.
+  ## @param agent.joinManager.workerHost Address agents connect to (in the token). Must be a name on the manager certificate. Empty: the bundled worker Service.
   joinManager:
     managerHost: ""
     apiPort: "55000"
-    agentsEvents: "1514"
     workerHost: ""
-    scheme: https
-    wazuh:
-      group: default
 
-  ## @skip agent.apiCred
+  ## @param agent.apiCred.existingSecret Secret with API_USERNAME and API_PASSWORD of an API user that may create enrollment tokens. Only used with wazuh.enabled false.
+  ## @param agent.apiCred.username API user, when the chart creates the Secret (wazuh.enabled false).
+  ## @param agent.apiCred.password API password, when the chart creates the Secret (wazuh.enabled false).
   apiCred:
     existingSecret: ""
-    username: "wazuh-wui"
-    password: "MyS3cr37P450r.*-"
+    username: ""
+    password: ""
+
+  ## @param agent.networkPolicy.enabled Egress NetworkPolicy for the agent pods (DNS, master API, worker listener).
+  ## @param agent.networkPolicy.extraEgresses Additional egress rules.
+  networkPolicy:
+    enabled: true
+    extraEgresses: []
 
   ## @skip agent.livenessProbe
   livenessProbe: {} # @schema additionalProperties: true; skipProperties: true
 
   ## @skip agent.volumes
-  volumes:
-    - {name: var-run, hostPath: {path: /var/run}} # @schema additionalProperties: true; skipProperties: true
-    - {name: dev, hostPath: {path: /dev}} # @schema additionalProperties: true; skipProperties: true
-    - {name: sys, hostPath: {path: /sys}} # @schema additionalProperties: true; skipProperties: true
-    - {name: proc, hostPath: {path: /proc}} # @schema additionalProperties: true; skipProperties: true
-    - {name: etc, hostPath: {path: /etc}} # @schema additionalProperties: true; skipProperties: true
-    - {name: boot, hostPath: {path: /boot}} # @schema additionalProperties: true; skipProperties: true
-    - {name: usr, hostPath: {path: /usr}} # @schema additionalProperties: true; skipProperties: true
-    - {name: modules, hostPath: {path: /lib/modules}} # @schema additionalProperties: true; skipProperties: true
-    - {name: log, hostPath: {path: /var/log}} # @schema additionalProperties: true; skipProperties: true
+  volumes: []
 
   ## @skip agent.volumeMounts
-  volumeMounts:
-    - {mountPath: /var/run, name: var-run} # @schema additionalProperties: true; skipProperties: true
-    - {mountPath: /host/dev, name: dev} # @schema additionalProperties: true; skipProperties: true
-    - {mountPath: /host/sys, name: sys, readOnly: true} # @schema additionalProperties: true; skipProperties: true
-    - {mountPath: /host/proc, name: proc, readOnly: true} # @schema additionalProperties: true; skipProperties: true
-    - {mountPath: /host/etc, name: etc, readOnly: true} # @schema additionalProperties: true; skipProperties: true
-    - {mountPath: /host/boot, name: boot, readOnly: true} # @schema additionalProperties: true; skipProperties: true
-    - {mountPath: /host/usr, name: usr, readOnly: true} # @schema additionalProperties: true; skipProperties: true
-    - {mountPath: /host/lib/modules, name: modules, readOnly: true} # @schema additionalProperties: true; skipProperties: true
-    - {mountPath: /host/var/log, name: log, readOnly: true} # @schema additionalProperties: true; skipProperties: true
+  volumeMounts: []
 
   ## @skip agent.extraSpec
   extraSpec:

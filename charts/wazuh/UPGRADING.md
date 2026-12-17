@@ -39,6 +39,15 @@ What changes in the values:
   `indexer.readinessProbe.tcpSocket` must also set `indexer.readinessProbe.exec` to `null`.
 - **Agents**: 5.0 agents connect on 1517 (HTTPS) and verify the manager certificate
   (`wazuh.manager.extraDnsNames`); 4.x agents keep using 1514.
+- **Agent DaemonSet**: now the official `wazuh/wazuh-agent:5.0.0` image with a chart
+  entrypoint that enrolls with a token minted on the master API and monitors the node (see the
+  README). `agent.enabled` now defaults to false, and `agent.tolerations` to every taint, so an
+  enabled DaemonSet covers all nodes. Removed: `agent.service.*` (the agent listens on nothing),
+  `agent.joinManager.scheme`, `agent.joinManager.agentsEvents` and
+  `agent.joinManager.wazuh.group` (now `agent.groups`). `agent.volumes` / `agent.volumeMounts`
+  default to empty (the node mounts are built in). With `wazuh.enabled` false, `agent.apiCred`
+  must name an API user allowed to create enrollment tokens; it is no longer generated. 4.x
+  agents from the old DaemonSet are not migrated: each node enrolls as a new 5.0 agent.
 - **Storage**: the 5.0 managers and indexers sync to disk often. On network-replicated block
   storage the first load of the vulnerability feed took hours on each manager and slow
   cluster-state writes made indexer setup tasks time out: prefer low-latency storage for

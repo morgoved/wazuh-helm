@@ -547,10 +547,72 @@ assert_contains "the dashboard gets the wazuh-internal-client password" "$out" "
 assert_contains "the dashboard has the init container" "$out" "name: init-dashboard"
 
 echo "== Wazuh 5.0: no 4.x paths left =="
-# The agent DaemonSet runs a 4.x agent image, which 5.0 managers accept on the legacy listener.
+# The agent DaemonSet (agent.enabled) installs under /var/ossec by design.
 out=$(render --set agent.enabled=false)
 assert_not_contains "no server component references /var/ossec" "$out" "/var/ossec"
 assert_not_contains "no server component references filebeat" "$out" "filebeat"
+
+echo "== Wazuh 5.0 agent DaemonSet =="
+out=$(render)
+assert_not_contains "the agent is off by default" "$out" "name: test-wazuh-agent"
+out=$(render_only templates/agent/daemonset.yaml --set agent.enabled=true)
+assert_contains "the agent runs the official 5.0 image" "$out" "image: wazuh/wazuh-agent:5.0.0"
+assert_contains "the agent runs the chart's entrypoint" "$out" '"/agent-config/agent.sh"'
+assert_contains "the agent is named after the node" "$out" 'value: "$(K8S_NODE_NAME)"'
+assert_contains "the agent prefixes the node name" "$(render_only templates/agent/daemonset.yaml --set agent.enabled=true --set agent.namePrefix=k8s-)" 'value: "k8s-$(K8S_NODE_NAME)"'
+assert_contains "tokens are minted on the master API" "$out" 'value: "https://test-wazuh.default.svc:55000"'
+assert_contains "tokens send agents to the worker Service" "$out" 'value: "test-wazuh-manager-worker.default.svc"'
+assert_contains "the API superuser password comes from the credentials Secret" "$out" "key: WAZUH_MANAGER_API_PASSWORD"
+assert_contains "the agent identity lives on the node" "$out" "path: /var/lib/default-test-wazuh-agent"
+assert_contains "the agent state hostPath is configurable" "$(render_only templates/agent/daemonset.yaml --set agent.enabled=true --set agent.stateHostPath=/srv/agent)" "path: /srv/agent"
+assert_contains "the agent sees the node's processes" "$out" "hostPID: true"
+assert_not_contains "the agent keeps the pod network by default" "$out" "hostNetwork: true"
+assert_contains "the node is mounted read-only at /host" "$out" "mountPath: /host"
+assert_contains "the node's dpkg database replaces the container's" "$out" "mountPath: /var/lib/dpkg"
+assert_contains "the node's os-release replaces the container's" "$out" "mountPath: /etc/os-release"
+assert_contains "the agent runs on every node" "$out" "operator: Exists"
+out=$(render_only templates/agent/daemonset.yaml --set agent.enabled=true --set agent.hostNetwork=true)
+assert_contains "agent.hostNetwork shares the node network" "$out" "hostNetwork: true"
+assert_contains "agent.hostNetwork keeps cluster DNS" "$out" "dnsPolicy: ClusterFirstWithHostNet"
+out=$(render_only templates/agent/configmap.yaml --set agent.enabled=true)
+assert_contains "the agent config has the 5.0 endpoint placeholder" "$out" "<endpoint>MANAGER_ENDPOINT</endpoint>"
+assert_contains "FIM watches node paths" "$out" "<directories>/host/etc,/host/usr/bin,/host/usr/sbin,/host/boot</directories>"
+assert_eq "agent.localfiles is shipped as a list for the entrypoint" "$(yq '.data.localfiles' <<<"$out")" \
+  "/host/var/log/auth.log
+/host/var/log/syslog
+/host/var/log/secure
+/host/var/log/messages"
+assert_contains "ossec.conf leaves the log files to the entrypoint" "$(yq '.data."ossec.conf"' <<<"$out")" "<!-- LOCALFILES -->"
+assert_not_contains "no log file is configured before the node is known" "$(yq '.data."ossec.conf"' <<<"$out")" "<localfile>"
+# One list for Debian- and RHEL-family nodes: the entrypoint configures the files that are on
+# the node, so logcollector does not log "(1103): Could not open file" for the others.
+agent_sh=$(yq '.data."agent.sh"' <<<"$out")
+tmp=$(mktemp -d)
+touch "$tmp/syslog"
+printf '%s\n' "$tmp/syslog" "$tmp/secure" "$tmp/app-*.log" > "$tmp/localfiles"
+blocks=$(
+  log() { echo "agent.sh: $*"; }
+  eval "$(sed -n '/^localfile_blocks() {$/,/^}$/p' <<<"$agent_sh")"
+  localfile_blocks "$tmp/localfiles" 2>"$tmp/stderr"
+)
+assert_contains "a log file on the node is configured" "$blocks" "<location>$tmp/syslog</location>"
+assert_not_contains "a log file missing on the node is left out" "$blocks" "<location>$tmp/secure</location>"
+assert_contains "a wildcard pattern is passed on to the agent" "$blocks" "<location>$tmp/app-*.log</location>"
+assert_eq "the skipped file is named in one log line" "$(cat "$tmp/stderr")" \
+  "agent.sh: log files not on this node, not collected: $tmp/secure"
+rm -rf "$tmp"
+assert_contains "rootcheck is off" "$out" "<rootcheck>
+        <disabled>yes</disabled>"
+assert_contains "SCA is off by default" "$out" "<enabled>no</enabled>"
+assert_contains "the entrypoint is shipped" "$out" "wazuh-agent-auth"
+out=$(render_only templates/agent/networkpolicy.yaml --set agent.enabled=true)
+assert_contains "agents may reach the master API" "$out" "port: 55000"
+assert_contains "agents may reach the worker listener" "$out" "port: 1517"
+assert_contains "the agent policy allows DNS" "$out" "port: 53"
+out=$(render_only templates/manager/master/networkpolicy.yaml --set agent.enabled=true)
+assert_contains "the master accepts agent pods" "$out" "app: test-wazuh-agent"
+expect_failure "an external manager needs API credentials for the agent" render --set agent.enabled=true --set wazuh.enabled=false
+expect_success "an external manager with an API Secret renders" render --set agent.enabled=true --set wazuh.enabled=false --set agent.apiCred.existingSecret=api --set agent.joinManager.managerHost=m.example --set agent.joinManager.workerHost=w.example
 
 echo
 echo "==================================="

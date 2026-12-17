@@ -81,6 +81,36 @@
           },
           "additionalProperties": false
         },
+        "fim": {
+          "type": "object",
+          "properties": {
+            "directories": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "enabled": {
+              "type": "boolean"
+            },
+            "frequency": {
+              "type": "integer"
+            },
+            "ignore": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "groups": {
+          "type": "string"
+        },
+        "hostNetwork": {
+          "type": "boolean"
+        },
         "images": {
           "type": "object",
           "properties": {
@@ -99,26 +129,11 @@
         "joinManager": {
           "type": "object",
           "properties": {
-            "agentsEvents": {
-              "type": "string"
-            },
             "apiPort": {
               "type": "string"
             },
             "managerHost": {
               "type": "string"
-            },
-            "scheme": {
-              "type": "string"
-            },
-            "wazuh": {
-              "type": "object",
-              "properties": {
-                "group": {
-                  "type": "string"
-                }
-              },
-              "additionalProperties": false
             },
             "workerHost": {
               "type": "string"
@@ -134,8 +149,26 @@
           "type": "object",
           "additionalProperties": true
         },
+        "localfiles": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "namePrefix": {
           "type": "string"
+        },
+        "networkPolicy": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "extraEgresses": {
+              "type": "array"
+            }
+          },
+          "additionalProperties": false
         },
         "nodeSelector": {
           "type": "object",
@@ -149,35 +182,25 @@
           "type": "object",
           "additionalProperties": true
         },
+        "priorityClassName": {
+          "type": "string"
+        },
         "resources": {
           "type": "object",
           "additionalProperties": true
         },
-        "securityContext": {
-          "type": "object",
-          "additionalProperties": true
-        },
-        "service": {
+        "sca": {
           "type": "object",
           "properties": {
-            "annotations": {
-              "type": "object",
-              "additionalProperties": true
-            },
-            "nodePort": {
-              "type": [
-                "integer",
-                "null"
-              ]
-            },
-            "port": {
-              "type": "integer"
-            },
-            "type": {
-              "type": "string"
+            "enabled": {
+              "type": "boolean"
             }
           },
           "additionalProperties": false
+        },
+        "securityContext": {
+          "type": "object",
+          "additionalProperties": true
         },
         "serviceAccount": {
           "type": "object",
@@ -198,22 +221,47 @@
           },
           "additionalProperties": false
         },
+        "stateHostPath": {
+          "type": "string"
+        },
+        "syscollector": {
+          "type": "object",
+          "properties": {
+            "interval": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
         "tolerations": {
-          "type": "array"
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "effect": {
+                "type": "string"
+              },
+              "key": {
+                "type": "string"
+              },
+              "operator": {
+                "type": "string"
+              },
+              "tolerationSeconds": {
+                "type": "integer"
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
         },
         "volumeMounts": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "additionalProperties": true
-          }
+          "type": "array"
         },
         "volumes": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "additionalProperties": true
-          }
+          "type": "array"
         }
       },
       "additionalProperties": false
