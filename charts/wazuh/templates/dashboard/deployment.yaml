@@ -66,11 +66,9 @@ spec:
           secret:
             secretName: dashboard-tls
             defaultMode: 0400
-        {{- if include "wazuh.api.certificate.enabled" . }}
-        - name: api-tls
-          secret:
-            secretName: api-tls
-            defaultMode: 0400
+        {{- with include "wazuh.api.caVolumeSource" . }}
+        - name: api-ca
+          {{- . | nindent 10 }}
         {{- end }}
         - name: config
           emptyDir: {}
@@ -94,9 +92,9 @@ spec:
               install -o 0 -g 101 -m 0640 /certs-raw/tls.crt "$conf/certs/dashboard.pem"
               install -o 0 -g 101 -m 0640 /certs-raw/tls.key "$conf/certs/dashboard-key.pem"
               install -o 0 -g 101 -m 0640 /certs-raw/ca.crt "$conf/certs/indexer-ca.pem"
-              api_ca=/certs-raw/ca.crt
-              [ -f /certs-api/ca.crt ] && api_ca=/certs-api/ca.crt
-              install -o 0 -g 101 -m 0640 "$api_ca" "$conf/certs/manager-ca.pem"
+              # The dashboard verifies the API only when it has a CA file, so public CAs are
+              # passed as the image's own bundle.
+              install -o 0 -g 101 -m 0640 {{ if include "wazuh.api.caVolumeSource" . }}/api-ca/ca.crt{{ else }}/etc/pki/tls/certs/ca-bundle.crt{{ end }} "$conf/certs/manager-ca.pem"
           securityContext:
             runAsUser: 0
           resources:
@@ -114,9 +112,9 @@ spec:
             - name: dashboard-certs
               mountPath: /certs-raw
               readOnly: true
-            {{- if include "wazuh.api.certificate.enabled" . }}
-            - name: api-tls
-              mountPath: /certs-api
+            {{- if include "wazuh.api.caVolumeSource" . }}
+            - name: api-ca
+              mountPath: /api-ca
               readOnly: true
             {{- end }}
       {{- if .Values.wazuh.images.imagePullSecrets.enabled }}

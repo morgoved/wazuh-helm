@@ -62,7 +62,7 @@ correct on its own.
 
   <indexer>
     <hosts>
-      <host>{{ include "wazuh.manager.indexerUrl" $root }}</host>
+      <host>{{ include "wazuh.indexer.url" $root }}</host>
     </hosts>
     <ssl>
       <certificate_authorities>
@@ -99,13 +99,4 @@ correct on its own.
 {{ . }}
 {{- end }}
 </wazuh_config>
-{{- end -}}
-
-{{- /* Indexer URL the managers write to. */ -}}
-{{- define "wazuh.manager.indexerUrl" -}}
-{{- if .Values.indexer.enabled -}}
-https://{{ include "wazuh.indexer.fullname" . }}-indexer:{{ .Values.indexer.service.httpPort }}
-{{- else -}}
-https://{{ .Values.externalIndexer.host }}:{{ .Values.externalIndexer.port }}
-{{- end -}}
 {{- end -}}

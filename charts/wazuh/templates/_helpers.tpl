@@ -46,13 +46,7 @@ kept whole, the fullname is what gets cut.
 server.host: 0.0.0.0
 server.port: {{ .Values.dashboard.service.httpPort }}
 
-{{- if .Values.indexer.enabled }}
-opensearch.hosts: "https://{{ include "wazuh.indexer.fullname" . }}-indexer:{{ .Values.indexer.service.httpPort }}"
-{{- else if .Values.externalIndexer.enabled }}
-opensearch.hosts: "{{ .Values.externalIndexer.host }}:{{ .Values.externalIndexer.port }}"
-{{- else }}
-{{- fail "Please enable either .Values.indexer.enabled or .Values.externalIndexer.enabled" }}
-{{- end }}
+opensearch.hosts: {{ include "wazuh.indexer.url" . | quote }}
 
 # opensearch.ssl.verificationMode is written by the 5.0 entrypoint at every start, from
 # dashboard.indexerVerificationMode (OPENSEARCH_SSL_VERIFICATION_MODE).
@@ -71,8 +65,8 @@ wazuh_check_updates.ctiRegistrationUiEnabled: true
 # Wazuh 5.0: the Wazuh API, called as wazuh-internal-client on behalf of the logged-in user.
 wazuh_core.hosts:
   default:
-    url: https://{{ include "wazuh.fullname" . }}
-    port: {{ include "wazuh.api.port" . }}
+    url: https://{{ include "wazuh.api.clientHost" . | default (include "wazuh.fullname" .) }}
+    port: {{ include "wazuh.api.clientPort" . }}
     username: wazuh-internal-client
     run_as: true
     ca: '/usr/share/wazuh-dashboard/config/certs/manager-ca.pem'
@@ -118,6 +112,22 @@ opensearch_security.session.keepalive: false
 {{- end }}
 
 {{- end }}
+
+{{/*
+Indexer URL, the same for the managers and the dashboard. externalIndexer.host may carry a
+scheme (kept) or not (https).
+*/}}
+{{- define "wazuh.indexer.url" -}}
+{{- if .Values.indexer.enabled -}}
+{{- printf "https://%s-indexer:%v" (include "wazuh.indexer.fullname" .) .Values.indexer.service.httpPort -}}
+{{- else if .Values.externalIndexer.enabled -}}
+{{- $host := required "externalIndexer.host is required" .Values.externalIndexer.host | trimSuffix "/" -}}
+{{- if not (regexMatch "^https?://" $host) }}{{ $host = printf "https://%s" $host }}{{ end -}}
+{{- printf "%s:%v" $host .Values.externalIndexer.port -}}
+{{- else -}}
+{{- fail "Please enable either .Values.indexer.enabled or .Values.externalIndexer.enabled" -}}
+{{- end -}}
+{{- end -}}
 
 {{/*
 Sysctl set if less then
@@ -268,6 +278,70 @@ An absent key (--reuse-values from an older chart) keeps the historical tcp list
 {{- define "wazuh.api.certificate.enabled" -}}
 {{- $api := .Values.wazuh.api | default dict -}}
 {{- if or (dig "certificate" "enabled" false $api) (dig "gateway" "enabled" false $api) -}}true{{- end -}}
+{{- end -}}
+
+{{/*
+"true" when the chart's own API clients (dashboard, agent DaemonSet) cannot use the master Service
+name: wazuh.api.endpoint.host is set, or the API certificate leaves the Service names out.
+*/}}
+{{- define "wazuh.api.customEndpoint" -}}
+{{- $api := .Values.wazuh.api | default dict -}}
+{{- if dig "endpoint" "host" "" $api -}}true
+{{- else if and .Values.wazuh.enabled (include "wazuh.api.certificate.enabled" .) (not (dig "certificate" "serviceNames" true $api)) -}}true
+{{- end -}}
+{{- end -}}
+
+{{/*
+Host those clients call, which must be a name on the certificate served there. Empty: the master
+Service. Without Service names on the certificate only a chart-managed HTTPS listener is a known
+endpoint; anything else has to be named.
+*/}}
+{{- define "wazuh.api.clientHost" -}}
+{{- $api := .Values.wazuh.api | default dict -}}
+{{- if dig "endpoint" "host" "" $api -}}
+{{- $api.endpoint.host -}}
+{{- else if include "wazuh.api.customEndpoint" . -}}
+{{- if and (include "wazuh.api.gateway.enabled" .) (dig "gateway" "listenerSet" "enabled" false $api) (dig "gateway" "tls" "enabled" false $api) -}}
+{{- $api.gateway.host -}}
+{{- else -}}
+{{- fail "wazuh.api.certificate.serviceNames=false: the dashboard and the agents verify the API certificate, so they cannot use the master Service name. Set wazuh.api.endpoint.host (and port) to an HTTPS endpoint of the API whose certificate carries that name" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/* Port of that endpoint: wazuh.api.endpoint.port, 443 on the Gateway host, else the Service port. */}}
+{{- define "wazuh.api.clientPort" -}}
+{{- $api := .Values.wazuh.api | default dict -}}
+{{- $host := dig "endpoint" "host" "" $api -}}
+{{- if dig "endpoint" "port" "" $api -}}
+{{- $api.endpoint.port -}}
+{{- else if and (include "wazuh.api.customEndpoint" .) (include "wazuh.api.gateway.enabled" .) (or (not $host) (eq $host (dig "gateway" "host" "" $api))) -}}
+443
+{{- else -}}
+{{- include "wazuh.api.port" . -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Volume source holding the CA (file ca.crt, never the private key) of that endpoint. Empty: the
+clients verify it with the system CAs of their image.
+*/}}
+{{- define "wazuh.api.caVolumeSource" -}}
+{{- $ref := dig "endpoint" "caCertificateRef" "name" "" (.Values.wazuh.api | default dict) -}}
+{{- if $ref -}}
+configMap:
+  name: {{ $ref }}
+  items:
+    - key: ca.crt
+      path: ca.crt
+{{- else if and .Values.wazuh.enabled (not (include "wazuh.api.customEndpoint" .)) -}}
+secret:
+  secretName: {{ if include "wazuh.api.certificate.enabled" . }}api-tls{{ else }}{{ include "wazuh.fullname" . }}-manager-tls{{ end }}
+  defaultMode: 0400
+  items:
+    - key: ca.crt
+      path: ca.crt
+{{- end -}}
 {{- end -}}
 
 {{/* Port of the master Service entry named "api" (55000 unless renamed). */}}

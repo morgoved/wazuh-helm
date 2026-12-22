@@ -132,6 +132,15 @@
             "apiPort": {
               "type": "string"
             },
+            "caCertificateRef": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            },
             "managerHost": {
               "type": "string"
             },
@@ -184,6 +193,18 @@
         },
         "priorityClassName": {
           "type": "string"
+        },
+        "replaceExisting": {
+          "type": "object",
+          "properties": {
+            "disconnectedFor": {
+              "type": "string"
+            },
+            "enabled": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
         },
         "resources": {
           "type": "object",
@@ -1537,6 +1558,30 @@
                 },
                 "serviceNames": {
                   "type": "boolean"
+                }
+              },
+              "additionalProperties": false
+            },
+            "endpoint": {
+              "type": "object",
+              "properties": {
+                "caCertificateRef": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "host": {
+                  "type": "string"
+                },
+                "port": {
+                  "type": [
+                    "string",
+                    "integer"
+                  ]
                 }
               },
               "additionalProperties": false

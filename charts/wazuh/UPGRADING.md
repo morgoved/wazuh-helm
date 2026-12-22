@@ -46,8 +46,14 @@ What changes in the values:
   `agent.joinManager.scheme`, `agent.joinManager.agentsEvents` and
   `agent.joinManager.wazuh.group` (now `agent.groups`). `agent.volumes` / `agent.volumeMounts`
   default to empty (the node mounts are built in). With `wazuh.enabled` false, `agent.apiCred`
-  must name an API user allowed to create enrollment tokens; it is no longer generated. 4.x
+  must name an API user allowed to create enrollment tokens; it is no longer generated, and the
+  API certificate is verified (`agent.joinManager.caCertificateRef` for a private CA). 4.x
   agents from the old DaemonSet are not migrated: each node enrolls as a new 5.0 agent.
+- **`wazuh.enabled: false`** now leaves out the manager StatefulSets, Services and policies too,
+  whatever `wazuh.master.enabled` and `wazuh.worker.enabled` say.
+- **API clients**: the 5.0 dashboard verifies the API certificate and its host name. With
+  `wazuh.api.certificate.serviceNames: false` it calls `wazuh.api.endpoint` instead of the Service
+  (see [Exposing the API through a Gateway](./README.md#exposing-the-api-through-a-gateway)).
 - **Storage**: the 5.0 managers and indexers sync to disk often. On network-replicated block
   storage the first load of the vulnerability feed took hours on each manager and slow
   cluster-state writes made indexer setup tasks time out: prefer low-latency storage for
@@ -342,7 +348,9 @@ No downtime: the ConfigMap holds both CAs while the managers switch.
 1. Optional, to avoid downtime: add the public CA's root (for example ISRG Root X1 for Let's
    Encrypt) to the ConfigMap bundle.
 2. Change `wazuh.api.certificate.issuerRef` and set `wazuh.api.certificate.serviceNames: false`
-   (a public CA only issues public names); keep `caCertificateRef` for now. Upgrade and wait for
+   (a public CA only issues public names); keep `caCertificateRef` for now. The dashboard and the
+   agents then call the API on `wazuh.api.endpoint`, by default the Gateway host if the chart manages
+   its HTTPS listener: restart the dashboard to pick it up. Upgrade and wait for
    the certificate. Nothing has changed for the Gateway yet: the managers serve the old
    certificate, which carries the Gateway host, trusted through the bundle.
 3. Restart the managers. Downtime starts here if step 1 was skipped: the Gateway rejects the new

@@ -362,8 +362,57 @@ assert_contains "extra public name is kept" "$out" '- "api.example.net"'
 assert_not_contains "no Service name SAN" "$out" "test-wazuh.default.svc"
 assert_not_contains "no fullname SAN" "$out" '- "test-wazuh"'
 expect_failure "serviceNames=false without any public name must fail" render_only "$API_CERT" --set wazuh.api.certificate.enabled=true --set wazuh.api.certificate.serviceNames=false --set wazuh.api.certificate.issuerRef.name=le
-out=$(render_only "$API_BACKENDTLS" "${api_gw_args[@]}" --set wazuh.api.certificate.serviceNames=false)
+out=$(render_only "$API_BACKENDTLS" "${api_gw_args[@]}" --set wazuh.api.certificate.serviceNames=false --set wazuh.api.endpoint.host=wazuh-api.example.com)
 assert_contains "caCertificateRef mode works without Service names (Gateway host is validated)" "$out" 'hostname: "wazuh-api.example.com"'
+
+echo "== the dashboard and the agents call an endpoint the API certificate matches =="
+DASHBOARD_CONFIG=templates/dashboard/configmap.yaml
+DASHBOARD_DEPLOYMENT=templates/dashboard/deployment.yaml
+AGENT_DS=templates/agent/daemonset.yaml
+api_host() { yq '.data."opensearch_dashboards.yml"' | yq '."wazuh_core.hosts".default | .url + ":" + (.port | tostring)'; }
+api_ca() { yq -o=json -I=0 '.spec.template.spec.volumes[] | select(.name == "api-ca") | del(.name) | del(.secret.defaultMode)'; }
+agent_env() { NAME="$1" yq '.spec.template.spec.containers[0].env[] | select(.name == strenv(NAME)) | .value'; }
+manager_ca='{"secret":{"secretName":"test-wazuh-manager-tls","items":[{"key":"ca.crt","path":"ca.crt"}]}}'
+api_tls_ca='{"secret":{"secretName":"api-tls","items":[{"key":"ca.crt","path":"ca.crt"}]}}'
+endpoint_ca='{"configMap":{"name":"edge-ca","items":[{"key":"ca.crt","path":"ca.crt"}]}}'
+assert_eq "default: the dashboard calls the master Service" "$(render_only "$DASHBOARD_CONFIG" | api_host)" "https://test-wazuh:55000"
+assert_eq "default: the dashboard trusts the manager certificate's CA, without its key" "$(render_only "$DASHBOARD_DEPLOYMENT" | api_ca)" "$manager_ca"
+assert_eq "default: so do the agents" "$(render_only "$AGENT_DS" --set agent.enabled=true | api_ca)" "$manager_ca"
+assert_eq "the dashboard trusts the CA of the API certificate" "$(render_only "$DASHBOARD_DEPLOYMENT" "${cert_args[@]}" | api_ca)" "$api_tls_ca"
+assert_eq "so do the agents" "$(render_only "$AGENT_DS" --set agent.enabled=true "${cert_args[@]}" | api_ca)" "$api_tls_ca"
+assert_eq "public CA: the dashboard calls the Gateway host" "$(render_only "$DASHBOARD_CONFIG" "${pub_cert_args[@]}" | api_host)" "https://wazuh-api.example.com:443"
+out=$(render_only "$DASHBOARD_DEPLOYMENT" "${pub_cert_args[@]}")
+assert_eq "public CA: no private CA is mounted" "$(api_ca <<<"$out")" ""
+assert_contains "public CA: the dashboard still verifies, with the system CAs" "$out" '/etc/pki/tls/certs/ca-bundle.crt "$conf/certs/manager-ca.pem"'
+assert_contains "public CA: the dashboard may reach the Gateway" "$(render_only templates/dashboard/networkpolicy.yaml "${pub_cert_args[@]}")" "port: 443"
+out=$(render_only "$AGENT_DS" --set agent.enabled=true "${pub_cert_args[@]}")
+assert_eq "public CA: the agents call the Gateway host" "$(agent_env API_URL <<<"$out")" "https://wazuh-api.example.com:443"
+assert_eq "public CA: the agents use the system CAs" "$(agent_env API_CA_FILE <<<"$out")" ""
+assert_contains "public CA: the agents may reach the Gateway" "$(render_only templates/agent/networkpolicy.yaml --set agent.enabled=true "${pub_cert_args[@]}")" "port: 443"
+no_edge_args=("${pub_cert_args[@]}" --set wazuh.api.gateway.listenerSet.enabled=false)
+expect_failure "public CA without a chart-managed HTTPS listener needs wazuh.api.endpoint.host" render "${no_edge_args[@]}"
+expect_failure "a chart-managed HTTP listener is no endpoint either" render "${pub_cert_args[@]}" --set wazuh.api.gateway.tls.enabled=false
+endpoint_args=("${no_edge_args[@]}" --set wazuh.api.endpoint.host=api.example.net --set wazuh.api.endpoint.caCertificateRef.name=edge-ca)
+assert_eq "endpoint.host: the API port of the master Service by default" "$(render_only "$DASHBOARD_CONFIG" "${endpoint_args[@]}" | api_host)" "https://api.example.net:55000"
+assert_eq "endpoint.port overrides it" "$(render_only "$DASHBOARD_CONFIG" "${endpoint_args[@]}" --set wazuh.api.endpoint.port=8443 | api_host)" "https://api.example.net:8443"
+assert_eq "endpoint.host set to the Gateway host: port 443" "$(render_only "$DASHBOARD_CONFIG" "${no_edge_args[@]}" --set wazuh.api.endpoint.host=wazuh-api.example.com | api_host)" "https://wazuh-api.example.com:443"
+assert_eq "endpoint.caCertificateRef: the dashboard trusts it" "$(render_only "$DASHBOARD_DEPLOYMENT" "${endpoint_args[@]}" | api_ca)" "$endpoint_ca"
+assert_eq "endpoint.caCertificateRef: the agents trust it" "$(render_only "$AGENT_DS" --set agent.enabled=true "${endpoint_args[@]}" | api_ca)" "$endpoint_ca"
+
+echo "== external indexer: one URL for the managers and the dashboard =="
+for host in https://idx.example.com idx.example.com https://idx.example.com/; do
+  ext_args=(--set indexer.enabled=false --set externalIndexer.enabled=true --set "externalIndexer.host=$host")
+  want=https://idx.example.com:9200
+  out=$(render_only templates/manager/configmap.yaml "${ext_args[@]}")
+  for role in master worker; do
+    assert_contains "$host: $role.conf" "$(yq ".data.\"$role.conf\"" <<<"$out")" "<host>$want</host>"
+  done
+  for sts in "$MASTER_STS" "$WORKER_STS"; do
+    assert_eq "$host: WAZUH_INDEXER_HOSTS in $sts" "$(render_only "$sts" "${ext_args[@]}" | agent_env WAZUH_INDEXER_HOSTS)" "$want"
+  done
+  assert_eq "$host: opensearch.hosts" "$(render_only "$DASHBOARD_CONFIG" "${ext_args[@]}" | yq '.data."opensearch_dashboards.yml"' | yq '."opensearch.hosts"')" "$want"
+done
+expect_failure "no indexer at all fails" render --set indexer.enabled=false
 
 echo "== Gateway peers on the master NetworkPolicy =="
 MASTER_NETPOL=templates/manager/master/networkpolicy.yaml
@@ -613,6 +662,70 @@ out=$(render_only templates/manager/master/networkpolicy.yaml --set agent.enable
 assert_contains "the master accepts agent pods" "$out" "app: test-wazuh-agent"
 expect_failure "an external manager needs API credentials for the agent" render --set agent.enabled=true --set wazuh.enabled=false
 expect_success "an external manager with an API Secret renders" render --set agent.enabled=true --set wazuh.enabled=false --set agent.apiCred.existingSecret=api --set agent.joinManager.managerHost=m.example --set agent.joinManager.workerHost=w.example
+
+echo "== agent-only release: no server credentials, no server workloads =="
+# Without credentials-values.yaml on purpose: the fixture would hide a required server credential.
+agent_only() {
+  helm template "$RELEASE" "$CHART_DIR" --set wazuh.enabled=false --set indexer.enabled=false --set dashboard.enabled=false \
+    --set certificates.enabled=false --set agent.enabled=true --set agent.apiCred.existingSecret=api \
+    --set agent.joinManager.managerHost=m.example --set agent.joinManager.workerHost=w.example "$@"
+}
+expect_success "an agent-only release renders without credentials" agent_only
+out=$(agent_only)
+assert_eq "it holds only the agent" "$(yq -N 'select(.kind) | .kind + "/" + .metadata.name' <<<"$out" | sort | paste -sd' ' -)" \
+  "ConfigMap/test-wazuh-agent DaemonSet/test-wazuh-agent NetworkPolicy/test-wazuh-agent"
+out=$(agent_only --show-only "$AGENT_DS")
+assert_eq "external manager: the agents call its API" "$(agent_env API_URL <<<"$out")" "https://m.example:55000"
+assert_eq "external manager: verified with the system CAs by default" "$(api_ca <<<"$out")" ""
+out=$(agent_only --show-only "$AGENT_DS" --set agent.joinManager.caCertificateRef.name=edge-ca)
+assert_eq "external manager: a trusted CA can be set" "$(api_ca <<<"$out")" "$endpoint_ca"
+assert_eq "external manager: the entrypoint uses it" "$(agent_env API_CA_FILE <<<"$out")" "/api-ca/ca.crt"
+creds_for() { # <enabled component>: the credentials Secret of a release with only that component
+  local args=() c
+  for c in indexer dashboard wazuh; do args+=(--set "$c.enabled=$([ "$c" = "$1" ] && echo true || echo false)"); done
+  render_only "$CREDS" "${args[@]}" --set externalIndexer.enabled=true | yq '.data | keys | sort | join(" ")'
+}
+assert_eq "indexer only: its three accounts" "$(creds_for indexer)" \
+  "WAZUH_INDEXER_ADMIN_PASSWORD WAZUH_INDEXER_KIBANASERVER_PASSWORD WAZUH_INDEXER_MANAGER_PASSWORD"
+assert_eq "dashboard only: its two accounts" "$(creds_for dashboard)" "WAZUH_INDEXER_KIBANASERVER_PASSWORD WAZUH_MANAGER_WUI_PASSWORD"
+assert_eq "managers only: no indexer admin or dashboard account" "$(creds_for wazuh)" \
+  "WAZUH_CLUSTER_KEY WAZUH_ENROLLMENT_PASSWORD WAZUH_INDEXER_MANAGER_PASSWORD WAZUH_MANAGER_API_PASSWORD WAZUH_MANAGER_WUI_PASSWORD"
+
+echo "== agent entrypoint: API verification and replacing an existing agent =="
+assert_not_contains "curl never skips certificate verification" "$(grep curl <<<"$agent_sh")" "-sSfk"
+assert_not_contains "nor with the long option" "$agent_sh" "--insecure"
+out=$(render_only "$AGENT_DS" --set agent.enabled=true)
+assert_eq "replacing an existing agent is off by default" "$(agent_env REPLACE_DISCONNECTED_FOR <<<"$out")" ""
+out=$(render_only "$AGENT_DS" --set agent.enabled=true --set agent.replaceExisting.enabled=true)
+assert_eq "agent.replaceExisting waits 1h by default" "$(agent_env REPLACE_DISCONNECTED_FOR <<<"$out")" "1h"
+for bad in 0s 0 1 1h30m ''; do
+  expect_failure "agent.replaceExisting.disconnectedFor='$bad' fails" render --set agent.enabled=true \
+    --set agent.replaceExisting.enabled=true --set-string "agent.replaceExisting.disconnectedFor=$bad"
+done
+# Runs the entrypoint's API functions with a curl that records its arguments. $1: agents the DELETE removes.
+delete_agent() {
+  local removed="$1" calls; calls=$(mktemp)
+  (
+    log() { :; }
+    curl() {
+      echo "$*" >>"$calls"
+      case "$*" in
+        *authenticate*) echo jwt ;;
+        *DELETE*) echo "{\"data\": {\"affected_items\": [], \"total_affected_items\": $removed}, \"error\": 0}" ;;
+        *) echo '{"data": {"affected_items": [{"id": "007"}], "total_affected_items": 1}}' ;;
+      esac
+    }
+    API_URL=https://api API_USER=u API_PASSWORD=p API_CA_FILE=/api-ca/ca.crt AGENT_NAME=node-1 REPLACE_DISCONNECTED_FOR=1h
+    for f in api_curl api_login delete_stale_agent; do eval "$(sed -n "/^$f() {\$/,/^}\$/p" <<<"$agent_sh")"; done
+    delete_stale_agent
+  )
+  echo "rc=$?"; cat "$calls"; rm -f "$calls"
+}
+out=$(delete_agent 1)
+assert_contains "a stale agent is replaced" "$out" "rc=0"
+assert_contains "only disconnected agents are deleted, after the delay" "$out" "agents_list=007&status=disconnected,never_connected&older_than=1h"
+assert_eq "every API call trusts only the given CA" "$(grep -c -- '--cacert /api-ca/ca.crt' <<<"$out")" "3"
+assert_contains "an agent the manager kept is not reported as replaced" "$(delete_agent 0)" "rc=1"
 
 echo
 echo "==================================="

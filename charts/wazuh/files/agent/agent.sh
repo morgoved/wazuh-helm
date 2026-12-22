@@ -6,6 +6,7 @@
 # Without a key it mints a single-use enrollment token on the master API and
 # enrolls with wazuh-agent-auth. When the manager no longer knows the key the
 # agent drops it and exits; the next start enrolls again under the same name.
+# A name that is already registered is never taken over unless agent.replaceExisting is on.
 set -u
 
 OSSEC=/var/ossec
@@ -55,29 +56,38 @@ rm -f "$localfiles"
 chown root:wazuh "$ETC/ossec.conf" "$ETC/local_internal_options.conf"
 chmod 640 "$ETC/ossec.conf" "$ETC/local_internal_options.conf"
 
-api_login() {
-  curl -sSfk --max-time 20 -u "$API_USER:$API_PASSWORD" \
-    -X POST "$API_URL/security/user/authenticate?raw=true"
+# Every API call goes through here. The API certificate is always verified: the login
+# sends an API password, and the token it returns decides which manager is trusted.
+# API_CA_FILE is the CA to trust; without it, the system CAs of the image.
+api_curl() {
+  curl -sSf --max-time 20 ${API_CA_FILE:+--cacert "$API_CA_FILE"} "$@"
 }
 
-# The node lost its agent state but the manager still has an agent of this
-# name, whose key nobody holds any more: delete it so the name can enroll.
+api_login() {
+  api_curl -u "$API_USER:$API_PASSWORD" -X POST "$API_URL/security/user/authenticate?raw=true"
+}
+
+# Opt-in (agent.replaceExisting): deletes the registration that holds this agent's name,
+# if it has been disconnected (or registered and never connected) for longer than
+# REPLACE_DISCONNECTED_FOR. The manager applies both conditions in the DELETE itself, so
+# an agent that is connected, or reconnects meanwhile, is kept. Fails if nothing was deleted.
 delete_stale_agent() {
-  local jwt ids
+  local jwt ids resp
   jwt=$(api_login) || return 1
-  ids=$(curl -sSfk --max-time 20 -H "Authorization: Bearer $jwt" \
+  ids=$(api_curl -H "Authorization: Bearer $jwt" \
     "$API_URL/agents?name=$AGENT_NAME&select=id&pretty=false" |
     grep -o '"id": *"[0-9]*"' | grep -o '[0-9][0-9]*' | grep -vx 000 | paste -sd, -)
-  [ -n "$ids" ] || return 0
-  log "deleting stale agent registration(s) $ids named $AGENT_NAME"
-  curl -sSfk --max-time 20 -H "Authorization: Bearer $jwt" -X DELETE \
-    "$API_URL/agents?agents_list=$ids&status=all&older_than=0s" >/dev/null
+  [ -n "$ids" ] || return 1
+  resp=$(api_curl -H "Authorization: Bearer $jwt" -X DELETE \
+    "$API_URL/agents?agents_list=$ids&status=disconnected,never_connected&older_than=$REPLACE_DISCONNECTED_FOR") || return 1
+  printf '%s' "$resp" | grep -q '"total_affected_items": *[1-9]' || return 1
+  log "deleted registration $ids named $AGENT_NAME, disconnected for more than $REPLACE_DISCONNECTED_FOR"
 }
 
 mint_token() {
   local jwt resp
   jwt=$(api_login) || return 1
-  resp=$(curl -sSfk --max-time 20 -H "Authorization: Bearer $jwt" \
+  resp=$(api_curl -H "Authorization: Bearer $jwt" \
     -H "Content-Type: application/json" -X POST "$API_URL/agents/enrollment-tokens" \
     -d "{\"address\":\"$MANAGER_ADDRESS\",\"ttl\":\"1h\",\"max_uses\":1,\"description\":\"DaemonSet agent $AGENT_NAME\"}") || return 1
   printf '%s' "$resp" | sed -n 's/.*"token": *"\([^"]*\)".*/\1/p'
@@ -102,7 +112,14 @@ if [ ! -s "$ETC/client.keys" ]; then
       echo "$out"
       [ $rc -eq 0 ] && { enrolled=1; break; }
       if echo "$out" | grep -q "Duplicate name"; then
-        delete_stale_agent
+        if [ -z "${REPLACE_DISCONNECTED_FOR:-}" ]; then
+          log "the manager already has an agent named $AGENT_NAME and this node has no key for it. It may be another node's: set agent.namePrefix to tell clusters apart, delete it on the manager if it is stale, or set agent.replaceExisting.enabled"
+          exit 1
+        fi
+        delete_stale_agent || {
+          log "kept the existing agent named $AGENT_NAME: it is not disconnected for more than $REPLACE_DISCONNECTED_FOR, or the API refused; trying again after a restart"
+          exit 1
+        }
         break
       fi
       echo "$out" | grep -q "does not know this token" || break

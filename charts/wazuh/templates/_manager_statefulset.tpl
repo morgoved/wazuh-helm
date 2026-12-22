@@ -306,7 +306,7 @@ spec:
             - name: WAZUH_CLUSTER_BIND_ADDR
               value: {{ if ((($root.Values.global).dualStack).enabled | default false) }}"::"{{ else }}"0.0.0.0"{{ end }}
             - name: WAZUH_INDEXER_HOSTS
-              value: {{ include "wazuh.manager.indexerUrl" $root | quote }}
+              value: {{ include "wazuh.indexer.url" $root | quote }}
             - name: WAZUH_CLUSTER_NODES
               value: {{ printf "%s-manager-master-0.%s-manager-cluster" $fullname $fullname | quote }}
             # From the credentials Secret. The passwords are stored on first start

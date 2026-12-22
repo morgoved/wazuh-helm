@@ -88,7 +88,7 @@ certificates:
 externalIndexer:
   ## @param externalIndexer.enabled defines if we use external indexer or not
   enabled: false
-  ## @param externalIndexer.host defines external indexer address
+  ## @param externalIndexer.host defines external indexer address, used by the managers and the dashboard. https:// is assumed without a scheme.
   host: https://wazuh-indexer.example.com
   ## @param externalIndexer.port defines external indexer port
   port: 9200
@@ -702,7 +702,8 @@ dashboard:
 ## Wazuh 5.0 deployment credentials, one Secret for every component.
 ## There are no defaults and nothing is generated: each component stores its credentials on
 ## first start and ignores later changes, and a generated value would change on every render
-## under GitOps tools. Set existingSecret (keys as listed), or every value below.
+## under GitOps tools. Set existingSecret (keys as listed), or every value below that an enabled
+## component needs (none for an agent-only release).
 ## Change a credential of a running deployment with /password-tool.sh in the component.
 credentials:
   ## @param credentials.existingSecret Secret with the keys WAZUH_INDEXER_ADMIN_PASSWORD, WAZUH_INDEXER_KIBANASERVER_PASSWORD, WAZUH_INDEXER_MANAGER_PASSWORD, WAZUH_MANAGER_API_PASSWORD, WAZUH_MANAGER_WUI_PASSWORD, WAZUH_ENROLLMENT_PASSWORD and WAZUH_CLUSTER_KEY.
@@ -819,6 +820,9 @@ wazuh:
   ## @param wazuh.api.certificate.issuerRef.group Group of that issuer.
   ## @param wazuh.api.certificate.serviceNames Put the master Service names on the API certificate (CN + SANs). Off for a public CA.
   ## @param wazuh.api.certificate.dnsNames Extra DNS names on the API certificate, next to the Service names and api.gateway.host.
+  ## @param wazuh.api.endpoint.host Host the dashboard and the agent DaemonSet call the API on; must be a name on the certificate served there. Empty: the master Service, or api.gateway.host when certificate.serviceNames is false and the chart manages the Gateway's HTTPS listener.
+  ## @param wazuh.api.endpoint.port Port of that endpoint. Empty: 443 on api.gateway.host, otherwise the API port of the master Service.
+  ## @param wazuh.api.endpoint.caCertificateRef.name ConfigMap (key ca.crt, PEM bundle) trusted for that endpoint. Empty: the CA that issued the API certificate for the master Service, the system CAs for any other host.
   ## @param wazuh.api.gateway.enabled Expose the API through Gateway API resources (HTTPRoute + parent), as for the dashboard.
   ## @param wazuh.api.gateway.host Hostname under which the API is exposed through the Gateway.
   ## @param wazuh.api.gateway.annotations Annotations to add on the ListenerSet.
@@ -846,6 +850,11 @@ wazuh:
         group: cert-manager.io
       serviceNames: true
       dnsNames: []
+    endpoint:
+      host: ""
+      port: "" # @schema type: [string, integer]
+      caCertificateRef:
+        name: ""
     gateway:
       enabled: false
       host: "wazuh-api.example.com"
@@ -1116,6 +1125,16 @@ agent:
   ## @param agent.namePrefix Prefix for the agent name; the name is the prefix plus the node name.
   namePrefix: ""
 
+  ## A node that lost its state cannot take back its name while the manager still has an agent
+  ## registered under it. That agent may also be a node of another cluster, so by default the pod
+  ## stops with a message. The manager only calls an agent disconnected after
+  ## wazuh.manager.agentsDisconnectionTime.
+  ## @param agent.replaceExisting.enabled Delete an existing agent of the same name to enroll, if it has been disconnected for disconnectedFor. Only safe when node names (with agent.namePrefix) are unique across everything enrolled in the manager.
+  ## @param agent.replaceExisting.disconnectedFor How long that agent must have been disconnected, or registered without ever connecting (such as 30m, 1h, 7d).
+  replaceExisting:
+    enabled: false
+    disconnectedFor: 1h
+
   ## @param agent.groups Comma-separated agent groups to enroll into (empty: default group).
   groups: ""
 
@@ -1241,10 +1260,13 @@ agent:
 
   ## @param agent.joinManager.managerHost Host of the master API that mints enrollment tokens. Empty: the bundled master Service.
   ## @param agent.joinManager.apiPort Port of the master API at agent.joinManager.managerHost.
+  ## @param agent.joinManager.caCertificateRef.name ConfigMap (key ca.crt, PEM bundle) trusted for the API certificate at agent.joinManager.managerHost. Empty: the system CAs. The bundled master needs none.
   ## @param agent.joinManager.workerHost Address agents connect to (in the token). Must be a name on the manager certificate. Empty: the bundled worker Service.
   joinManager:
     managerHost: ""
     apiPort: "55000"
+    caCertificateRef:
+      name: ""
     workerHost: ""
 
   ## @param agent.apiCred.existingSecret Secret with API_USERNAME and API_PASSWORD of an API user that may create enrollment tokens. Only used with wazuh.enabled false.

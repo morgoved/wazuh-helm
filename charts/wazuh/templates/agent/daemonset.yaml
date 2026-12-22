@@ -1,5 +1,17 @@
 {{- if .Values.agent.enabled }}
 {{- $fullname := include "wazuh.fullname" . }}
+{{- $join := .Values.agent.joinManager }}
+{{- $replace := .Values.agent.replaceExisting }}
+{{- if and $replace.enabled (not (regexMatch "^[1-9][0-9]*[smhd]$" (toString $replace.disconnectedFor))) }}
+{{- fail "agent.replaceExisting.disconnectedFor must be a positive duration such as 30m, 1h or 7d" }}
+{{- end }}
+{{- /* CA of the API the agents enroll through. Empty: the system CAs of the agent image. */ -}}
+{{- $apiCA := "" }}
+{{- if $join.caCertificateRef.name }}
+{{- $apiCA = printf "configMap:\n  name: %s\n  items:\n    - key: ca.crt\n      path: ca.crt" $join.caCertificateRef.name }}
+{{- else if and .Values.wazuh.enabled (not $join.managerHost) }}
+{{- $apiCA = include "wazuh.api.caVolumeSource" . }}
+{{- end }}
 apiVersion: apps/v1
 kind: DaemonSet
 metadata:
@@ -102,8 +114,16 @@ spec:
               {{- if .Values.agent.joinManager.managerHost }}
               value: {{ printf "https://%s:%v" .Values.agent.joinManager.managerHost .Values.agent.joinManager.apiPort | quote }}
               {{- else }}
-              value: {{ printf "https://%s.%s.svc:%s" $fullname .Release.Namespace (include "wazuh.api.port" .) | quote }}
+              value: {{ printf "https://%s:%s" (include "wazuh.api.clientHost" . | default (printf "%s.%s.svc" $fullname .Release.Namespace)) (include "wazuh.api.clientPort" .) | quote }}
               {{- end }}
+            {{- if $apiCA }}
+            - name: API_CA_FILE
+              value: /api-ca/ca.crt
+            {{- end }}
+            {{- if $replace.enabled }}
+            - name: REPLACE_DISCONNECTED_FOR
+              value: {{ $replace.disconnectedFor | quote }}
+            {{- end }}
             {{- if .Values.wazuh.enabled }}
             # Bundled manager: the API superuser of Wazuh 5.0 mints the enrollment tokens.
             - name: API_USER
@@ -138,6 +158,11 @@ spec:
             - name: config
               mountPath: /agent-config
               readOnly: true
+            {{- if $apiCA }}
+            - name: api-ca
+              mountPath: /api-ca
+              readOnly: true
+            {{- end }}
             - name: state
               mountPath: /var/ossec/etc
             # The node, read-only: FIM and log collection read it under /host.
@@ -170,6 +195,10 @@ spec:
         - name: config
           configMap:
             name: {{ $fullname }}-agent
+        {{- with $apiCA }}
+        - name: api-ca
+          {{- . | nindent 10 }}
+        {{- end }}
         - name: state
           hostPath:
             path: {{ .Values.agent.stateHostPath | default (printf "/var/lib/%s-%s-agent" .Release.Namespace $fullname) }}

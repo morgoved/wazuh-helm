@@ -1,4 +1,4 @@
-{{- if .Values.wazuh.master.enabled }}
+{{- if and .Values.wazuh.enabled .Values.wazuh.master.enabled }}
 {{- if .Values.wazuh.master.networkPolicy.enabled -}}
 kind: NetworkPolicy
 apiVersion: networking.k8s.io/v1

@@ -37,6 +37,12 @@ spec:
             matchLabels:
               app: {{ include "wazuh.fullname" . }}-manager
               node-type: master
+    {{- if include "wazuh.api.customEndpoint" . }}
+    # Wazuh API through wazuh.api.endpoint or the Gateway
+    - ports:
+        - protocol: TCP
+          port: {{ include "wazuh.api.clientPort" . }}
+    {{- end }}
     # DNS
     {{- include "wazuh.networkPolicy.dnsEgress" . | nindent 4 }}
     {{- with .Values.dashboard.networkPolicy.extraEgresses }}

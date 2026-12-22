@@ -26,6 +26,12 @@ spec:
             matchLabels:
               app: {{ $fullname }}-manager
               node-type: master
+    {{- if include "wazuh.api.customEndpoint" . }}
+    # Wazuh API through wazuh.api.endpoint or the Gateway
+    - ports:
+        - protocol: TCP
+          port: {{ include "wazuh.api.clientPort" . }}
+    {{- end }}
     # Enrollment and events on the workers' HTTPS listener.
     - ports:
         - protocol: TCP
