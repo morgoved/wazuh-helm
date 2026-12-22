@@ -42,75 +42,34 @@ kept whole, the fullname is what gets cut.
   {{- printf "%s-indexer-securityadmin" (include "wazuh.indexer.fullname" . | trunc 35 | trimSuffix "-") -}}
 {{- end -}}
 
-{{/* Optional for upgrades that reuse values from before this setting existed. */}}
-{{- define "wazuh.indexer.internalUsersExistingSecret" -}}
-{{- dig "internalUsersExistingSecret" "" (.Values.indexer.config | default dict) | default "" -}}
-{{- end -}}
-
-{{- define "wazuh.dashboard.username" -}}
-{{- if include "wazuh.indexer.internalUsersExistingSecret" . -}}
-  {{/* Keep generated role mappings deterministic for offline Helm/Argo renders. */}}
-  {{- .Values.dashboard.cred.username -}}
-{{- else if .Values.dashboard.cred.existingSecret -}}
-  {{- $secret := lookup "v1" "Secret" .Release.Namespace .Values.dashboard.cred.existingSecret -}}
-  {{- if and $secret (index $secret.data "DASHBOARD_USERNAME") -}}
-    {{- index $secret.data "DASHBOARD_USERNAME" | b64dec -}}
-  {{- else -}}
-    {{- .Values.dashboard.cred.username -}}
-  {{- end -}}
-{{- else -}}
-  {{- .Values.dashboard.cred.username -}}
-{{- end -}}
-{{- end -}}
-
-{{- define "wazuh.dashboard.passwordHash" -}}
-{{- if .Values.dashboard.cred.existingSecret -}}
-  {{- $secret := lookup "v1" "Secret" .Release.Namespace .Values.dashboard.cred.existingSecret -}}
-  {{- if and $secret (index $secret.data "DASHBOARD_PASSWORD_HASH") -}}
-    {{- index $secret.data "DASHBOARD_PASSWORD_HASH" | b64dec -}}
-  {{- else -}}
-    {{- .Values.dashboard.cred.passwordHash -}}
-  {{- end -}}
-{{- else -}}
-  {{- .Values.dashboard.cred.passwordHash -}}
-{{- end -}}
-{{- end -}}
-
-{{- define "wazuh.indexer.passwordHash" -}}
-{{- if .Values.indexer.cred.existingSecret -}}
-  {{- $secret := lookup "v1" "Secret" .Release.Namespace .Values.indexer.cred.existingSecret -}}
-  {{- if and $secret (index $secret.data "INDEXER_PASSWORD_HASH") -}}
-    {{- index $secret.data "INDEXER_PASSWORD_HASH" | b64dec -}}
-  {{- else -}}
-    {{- .Values.indexer.cred.passwordHash -}}
-  {{- end -}}
-{{- else -}}
-  {{- .Values.indexer.cred.passwordHash -}}
-{{- end -}}
-{{- end -}}
-
 {{- define "wazuh.dashboard.config"}}
 server.host: 0.0.0.0
 server.port: {{ .Values.dashboard.service.httpPort }}
 
-{{- if .Values.indexer.enabled }}
-opensearch.hosts: "https://{{ include "wazuh.indexer.fullname" . }}-indexer:{{ .Values.indexer.service.httpPort }}"
-{{- else if .Values.externalIndexer.enabled }}
-opensearch.hosts: "{{ .Values.externalIndexer.host }}:{{ .Values.externalIndexer.port }}"
-{{- else }}
-{{- fail "Please enable either .Values.indexer.enabled or .Values.externalIndexer.enabled" }}
-{{- end }}
+opensearch.hosts: {{ include "wazuh.indexer.url" . | quote }}
 
-opensearch.ssl.verificationMode: none
-opensearch.requestHeadersWhitelist: [ authorization,securitytenant ]
+# opensearch.ssl.verificationMode is written by the 5.0 entrypoint at every start, from
+# dashboard.indexerVerificationMode (OPENSEARCH_SSL_VERIFICATION_MODE).
+opensearch.requestHeadersAllowlist: ["securitytenant","Authorization"]
 opensearch_security.multitenancy.enabled: false
 opensearch_security.readonly_mode.roles: ["kibana_read_only"]
 opensearch_security.auth.unauthenticated_routes: ['/api/stats', '/api/status']
 server.ssl.enabled: {{ .Values.dashboard.enable_ssl }}
-server.ssl.key: "/usr/share/wazuh-dashboard/certs/key.pem"
-server.ssl.certificate: "/usr/share/wazuh-dashboard/certs/cert.pem"
-opensearch.ssl.certificateAuthorities: ["/usr/share/wazuh-dashboard/certs/root-ca.pem"]
+server.ssl.key: "/usr/share/wazuh-dashboard/config/certs/dashboard-key.pem"
+server.ssl.certificate: "/usr/share/wazuh-dashboard/config/certs/dashboard.pem"
+opensearch.ssl.certificateAuthorities: ["/usr/share/wazuh-dashboard/config/certs/indexer-ca.pem"]
 uiSettings.overrides.defaultRoute: /app/wz-home
+opensearch_security.cookie.ttl: 900000
+opensearch_security.session.ttl: 900000
+wazuh_check_updates.ctiRegistrationUiEnabled: true
+# Wazuh 5.0: the Wazuh API, called as wazuh-internal-client on behalf of the logged-in user.
+wazuh_core.hosts:
+  default:
+    url: https://{{ include "wazuh.api.clientHost" . | default (include "wazuh.fullname" .) }}
+    port: {{ include "wazuh.api.clientPort" . }}
+    username: wazuh-internal-client
+    run_as: true
+    ca: '/usr/share/wazuh-dashboard/config/certs/manager-ca.pem'
 
 {{- $authType := list }}
 {{- if .Values.dashboard.sso.oidc.enabled }}
@@ -155,6 +114,22 @@ opensearch_security.session.keepalive: false
 {{- end }}
 
 {{/*
+Indexer URL, the same for the managers and the dashboard. externalIndexer.host may carry a
+scheme (kept) or not (https).
+*/}}
+{{- define "wazuh.indexer.url" -}}
+{{- if .Values.indexer.enabled -}}
+{{- printf "https://%s-indexer:%v" (include "wazuh.indexer.fullname" .) .Values.indexer.service.httpPort -}}
+{{- else if .Values.externalIndexer.enabled -}}
+{{- $host := required "externalIndexer.host is required" .Values.externalIndexer.host | trimSuffix "/" -}}
+{{- if not (regexMatch "^https?://" $host) }}{{ $host = printf "https://%s" $host }}{{ end -}}
+{{- printf "%s:%v" $host .Values.externalIndexer.port -}}
+{{- else -}}
+{{- fail "Please enable either .Values.indexer.enabled or .Values.externalIndexer.enabled" -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
 Sysctl set if less then
 */}}
 {{- define "wazuh.sysctlIfLess" -}}
@@ -197,49 +172,11 @@ Define serviceaccount names
 {{- end -}}
 {{- end -}}
 
-{{/*
-Cluster key Secret: the chart-managed wazuh-cluster-key, or the one named in
-wazuh.clusterKey.existingSecret. The clusterKey block may be absent on --reuse-values
-upgrades from 2.3.x, so every access goes through dig.
-*/}}
-{{- define "wazuh.clusterKey.existingSecret" -}}
-{{- dig "clusterKey" "existingSecret" "" .Values.wazuh -}}
-{{- end -}}
-
-{{- define "wazuh.clusterKey.secretName" -}}
-{{- include "wazuh.clusterKey.existingSecret" . | default "wazuh-cluster-key" -}}
-{{- end -}}
-
-{{- define "wazuh.clusterKey.secretKey" -}}
-{{- if include "wazuh.clusterKey.existingSecret" . -}}
-{{- dig "clusterKey" "existingSecretKey" "key" .Values.wazuh | default "key" -}}
-{{- else -}}
-key
-{{- end -}}
-{{- end -}}
-
 {{- define "wazuh.dashboard.gateway.tlsSecretName" -}}
 {{- if .Values.dashboard.gateway.tls.certificate.create -}}
 {{- .Values.dashboard.gateway.tls.secretName | default (printf "%s-dashboard-letsencrypt" (include "wazuh.fullname" .)) -}}
 {{- else -}}
 {{- required "dashboard.gateway.tls.secretName is required when dashboard.gateway.tls.certificate.create is false" .Values.dashboard.gateway.tls.secretName -}}
-{{- end -}}
-{{- end -}}
-
-{{/*
-Whether to mount our own filebeat.yml. Only when asked for, so existing releases keep
-using the image's own file.
-*/}}
-{{- define "wazuh.filebeat.overridden" -}}
-{{- if or (include "wazuh.archives.enabled" .) ((.Values.wazuh.filebeat).config) -}}
-true
-{{- end -}}
-{{- end -}}
-
-
-{{- define "wazuh.archives.enabled" -}}
-{{- if (.Values.wazuh.archives).enabled -}}
-true
 {{- end -}}
 {{- end -}}
 
@@ -332,14 +269,6 @@ An absent key (--reuse-values from an older chart) keeps the historical tcp list
 {{- toJson $protocols -}}
 {{- end -}}
 
-{{/*
-"true" when the ruleset reload Job is enabled. Releases upgraded with --reuse-values from a
-chart without wazuh.rulesetReload have no such block: treat it as disabled.
-*/}}
-{{- define "wazuh.rulesetReload.enabled" -}}
-{{- if and .Values.wazuh.enabled (dig "rulesetReload" "enabled" false .Values.wazuh) }}true{{- end }}
-{{- end }}
-
 {{/* wazuh.api may be absent (release values from a chart without it, --reuse-values): absent is off. */}}
 {{- define "wazuh.api.gateway.enabled" -}}
 {{- if dig "gateway" "enabled" false (.Values.wazuh.api | default dict) -}}true{{- end -}}
@@ -349,6 +278,70 @@ chart without wazuh.rulesetReload have no such block: treat it as disabled.
 {{- define "wazuh.api.certificate.enabled" -}}
 {{- $api := .Values.wazuh.api | default dict -}}
 {{- if or (dig "certificate" "enabled" false $api) (dig "gateway" "enabled" false $api) -}}true{{- end -}}
+{{- end -}}
+
+{{/*
+"true" when the chart's own API clients (dashboard, agent DaemonSet) cannot use the master Service
+name: wazuh.api.endpoint.host is set, or the API certificate leaves the Service names out.
+*/}}
+{{- define "wazuh.api.customEndpoint" -}}
+{{- $api := .Values.wazuh.api | default dict -}}
+{{- if dig "endpoint" "host" "" $api -}}true
+{{- else if and .Values.wazuh.enabled (include "wazuh.api.certificate.enabled" .) (not (dig "certificate" "serviceNames" true $api)) -}}true
+{{- end -}}
+{{- end -}}
+
+{{/*
+Host those clients call, which must be a name on the certificate served there. Empty: the master
+Service. Without Service names on the certificate only a chart-managed HTTPS listener is a known
+endpoint; anything else has to be named.
+*/}}
+{{- define "wazuh.api.clientHost" -}}
+{{- $api := .Values.wazuh.api | default dict -}}
+{{- if dig "endpoint" "host" "" $api -}}
+{{- $api.endpoint.host -}}
+{{- else if include "wazuh.api.customEndpoint" . -}}
+{{- if and (include "wazuh.api.gateway.enabled" .) (dig "gateway" "listenerSet" "enabled" false $api) (dig "gateway" "tls" "enabled" false $api) -}}
+{{- $api.gateway.host -}}
+{{- else -}}
+{{- fail "wazuh.api.certificate.serviceNames=false: the dashboard and the agents verify the API certificate, so they cannot use the master Service name. Set wazuh.api.endpoint.host (and port) to an HTTPS endpoint of the API whose certificate carries that name" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/* Port of that endpoint: wazuh.api.endpoint.port, 443 on the Gateway host, else the Service port. */}}
+{{- define "wazuh.api.clientPort" -}}
+{{- $api := .Values.wazuh.api | default dict -}}
+{{- $host := dig "endpoint" "host" "" $api -}}
+{{- if dig "endpoint" "port" "" $api -}}
+{{- $api.endpoint.port -}}
+{{- else if and (include "wazuh.api.customEndpoint" .) (include "wazuh.api.gateway.enabled" .) (or (not $host) (eq $host (dig "gateway" "host" "" $api))) -}}
+443
+{{- else -}}
+{{- include "wazuh.api.port" . -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Volume source holding the CA (file ca.crt, never the private key) of that endpoint. Empty: the
+clients verify it with the system CAs of their image.
+*/}}
+{{- define "wazuh.api.caVolumeSource" -}}
+{{- $ref := dig "endpoint" "caCertificateRef" "name" "" (.Values.wazuh.api | default dict) -}}
+{{- if $ref -}}
+configMap:
+  name: {{ $ref }}
+  items:
+    - key: ca.crt
+      path: ca.crt
+{{- else if and .Values.wazuh.enabled (not (include "wazuh.api.customEndpoint" .)) -}}
+secret:
+  secretName: {{ if include "wazuh.api.certificate.enabled" . }}api-tls{{ else }}{{ include "wazuh.fullname" . }}-manager-tls{{ end }}
+  defaultMode: 0400
+  items:
+    - key: ca.crt
+      path: ca.crt
+{{- end -}}
 {{- end -}}
 
 {{/* Port of the master Service entry named "api" (55000 unless renamed). */}}
@@ -375,4 +368,20 @@ chart without wazuh.rulesetReload have no such block: treat it as disabled.
 {{- else -}}
 {{- required "wazuh.api.gateway.tls.secretName is required when wazuh.api.gateway.tls.certificate.create is false" .Values.wazuh.api.gateway.tls.secretName -}}
 {{- end -}}
+{{- end -}}
+
+{{/* Wazuh 5.0 images start as root, resolve their credentials and drop to their own user:
+fail on a securityContext that would make them start as another user. Usage:
+include "wazuh.requireRoot" (list "<values path>" <securityContext>) */}}
+{{- define "wazuh.requireRoot" -}}
+{{- $path := index . 0 -}}
+{{- $sc := index . 1 | default dict -}}
+{{- if or (and (hasKey $sc "runAsUser") (ne (int (get $sc "runAsUser")) 0)) (get $sc "runAsNonRoot") -}}
+{{- fail (printf "%s: Wazuh 5.0 containers start as root and drop to their own user; remove runAsUser/runAsNonRoot" $path) -}}
+{{- end -}}
+{{- end -}}
+
+{{/* Wazuh 5.0: the Secret holding every deployment credential (templates/secret-credentials.yaml). */}}
+{{- define "wazuh.credentials.secretName" -}}
+{{- .Values.credentials.existingSecret | default (printf "%s-credentials" (include "wazuh.fullname" .)) -}}
 {{- end -}}

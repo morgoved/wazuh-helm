@@ -2,11 +2,12 @@
 apiVersion: cert-manager.io/v1
 kind: Certificate
 metadata:
-  name: {{ include "wazuh.fullname" . }}-filebeat
+  # Wazuh 5.0: the agent listener and enrollment (remoted) and the API (apid).
+  name: {{ include "wazuh.fullname" . }}-manager
   namespace: {{ .Release.Namespace }}
 spec:
   # Secret names are always required.
-  secretName: filebeat-tls
+  secretName: {{ include "wazuh.fullname" . }}-manager-tls
   privateKey:
     algorithm: RSA
     encoding: PKCS8
@@ -23,6 +24,11 @@ spec:
     localities:
       - {{ .Values.certificates.subject.locality }}
   dnsNames:
+    # The Wazuh API (apid) Service.
+    - {{ include "wazuh.fullname" . }}
+    - {{ include "wazuh.fullname" . }}.{{ .Release.Namespace }}
+    - {{ include "wazuh.fullname" . }}.{{ .Release.Namespace }}.svc
+    - {{ include "wazuh.fullname" . }}.{{ .Release.Namespace }}.svc.cluster.local
     - {{ include "wazuh.fullname" . }}-manager-master
     - {{ include "wazuh.fullname" . }}-manager-master.{{ .Release.Namespace }}
     - {{ include "wazuh.fullname" . }}-manager-master.{{ .Release.Namespace }}.svc
@@ -32,6 +38,11 @@ spec:
     - {{ include "wazuh.fullname" . }}-manager-worker.{{ .Release.Namespace }}.svc
     - {{ include "wazuh.fullname" . }}-manager-worker.{{ .Release.Namespace }}.svc.cluster.local
     - "*.{{ include "wazuh.fullname" . }}-manager-cluster.{{ .Release.Namespace }}.svc.cluster.local"
+    - "*.{{ include "wazuh.fullname" . }}-manager-cluster"
+    - "*.{{ include "wazuh.fullname" . }}-manager-cluster.{{ .Release.Namespace }}.svc"
+    {{- with .Values.wazuh.manager.extraDnsNames }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
   # Issuer references are always required.
   issuerRef:
     name: {{ .Values.certificates.issuer.name | default (printf "%s-ca-issuer" (include "wazuh.fullname" .)) }}

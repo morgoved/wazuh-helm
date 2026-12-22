@@ -5,8 +5,6 @@ wazuh:
     create: true
     annotations:
       eks.amazonaws.com/role-arn: arn:aws:iam::xxxxxxx:role/k8s-sa-monitoring-wazuh
-  internalOptions: |-
-    wazuh_modules.debug=2
   master:
     resources:
       requests:
@@ -20,32 +18,6 @@ wazuh:
         service.beta.kubernetes.io/aws-load-balancer-type: 'nlb'
         service.beta.kubernetes.io/aws-load-balancer-internal: 'true'
         service.beta.kubernetes.io/aws-load-balancer-cross-zone-load-balancing-enabled: 'true'
-    extraConf: |-
-      <!-- Shuffle Integration -->
-        <integration>
-          <name>shuffle</name>
-          <hook_url>https://shuffler.io/api/v1/hooks/webhook_xxxxxxxx</hook_url>
-          <level>8</level>
-          <alert_format>json</alert_format>
-        </integration>
-      <!-- AWS Integration -->
-        <wodle name="aws-s3">
-          <disabled>no</disabled>
-          <interval>5m</interval>
-          <run_on_start>yes</run_on_start>
-          <skip_on_error>yes</skip_on_error>
-          <bucket type="cloudtrail">
-            <name>arm-cloudtrail-eu-central-1</name>
-          </bucket>
-          <bucket type="waf">
-              <name>aws-waf-logs-070</name>
-              <path>AWSLogs/0000000000/WAFLogs/eu-central-1/xxxxxxxxx/</path>
-          </bucket>
-          <bucket type="waf">
-              <name>aws-waf-logs-080</name>
-              <path>AWSLogs/0000000000/WAFLogs/eu-central-1/xxxxxxxxx/</path>
-          </bucket>
-        </wodle>
   worker:
     replicas: 3
     resources:
@@ -60,33 +32,6 @@ wazuh:
         service.beta.kubernetes.io/aws-load-balancer-type: 'nlb'
         service.beta.kubernetes.io/aws-load-balancer-internal: 'true'
         service.beta.kubernetes.io/aws-load-balancer-cross-zone-load-balancing-enabled: 'true'
-    extraConf: |-
-      <!-- Shuffle Integration -->
-        <integration>
-          <name>shuffle</name>
-          <hook_url>https://shuffler.io/api/v1/hooks/webhook_xxxxxx</hook_url>
-          <level>8</level>
-          <alert_format>json</alert_format>
-        </integration>
-      <!-- AWS Integration -->
-        <wodle name="aws-s3">
-          <disabled>no</disabled>
-          <interval>5m</interval>
-          <run_on_start>yes</run_on_start>
-          <skip_on_error>yes</skip_on_error>
-          <bucket type="cloudtrail">
-            <name>arm-cloudtrail-eu-central-1</name>
-          </bucket>
-          <bucket type="waf">
-              <name>aws-waf-logs-070</name>
-              <path>AWSLogs/0000000000/WAFLogs/eu-central-1/xxxxxxxxx/</path>
-          </bucket>
-          <bucket type="waf">
-              <name>aws-waf-logs-080</name>
-              <path>AWSLogs/0000000000/WAFLogs/eu-central-1/xxxxxxxxx/</path>
-          </bucket>
-        </wodle>
-
 dashboard:
   server:
     extraConf:
@@ -101,7 +46,6 @@ dashboard:
       nginx.org/proxy-buffers: "8 32768k"
       nginx.org/proxy-buffer-size: "16384k"
     host: "wazuh.example.com"
-
 indexer:
   resources:
     requests:
@@ -113,59 +57,6 @@ indexer:
   env:
     OPENSEARCH_JAVA_OPTS: "-Xms4g -Xmx4g -Dlog4j2.formatMsgNoLookups=true"
   config:
-    # To get the hashes, run: docker run --rm -ti wazuh/wazuh-indexer:4.14.11 bash /usr/share/wazuh-indexer/plugins/opensearch-security/tools/hash.sh
-    # then update the secrets as well.
-    internalUsers: |
-      ---
-
-      _meta:
-        type: "internalusers"
-        config_version: 2
-
-      admin:
-        hash: "xxx"
-        reserved: true
-        backend_roles:
-        - "admin"
-        description: "admin user"
-
-      kibanaserver:
-        hash: "xxx"
-        reserved: true
-        description: "kibanaserver user"
-
-      kibanaro:
-        hash: "xxx"
-        reserved: false
-        backend_roles:
-        - "kibanauser"
-        - "readall"
-        attributes:
-          attribute1: "value1"
-          attribute2: "value2"
-          attribute3: "value3"
-        description: "Demo kibanaro user"
-
-      logstash:
-        hash: "xxx"
-        reserved: false
-        backend_roles:
-        - "logstash"
-        description: "Demo logstash user"
-
-      readall:
-        hash: "xxx"
-        reserved: false
-        backend_roles:
-        - "readall"
-        description: "Demo readall user"
-
-      snapshotrestore:
-        hash: "xxxx"
-        reserved: false
-        backend_roles:
-        - "snapshotrestore"
-        description: "Demo snapshotrestore user"
     rolesMapping: |
       ---
 
@@ -384,3 +275,6 @@ indexer:
               transport_enabled: false
               authorization_backend:
                 type: ldap
+credentials:
+  # Wazuh 5.0: every credential comes from one Secret.
+  existingSecret: wazuh-credentials # see example/credentials-secret.yaml

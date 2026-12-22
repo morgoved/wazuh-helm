@@ -3,7 +3,9 @@
 # BackendTLSPolicy / Certificate) and for the config templating fix (#173).
 #
 # Usage: charts/wazuh/tests/render_test.sh
-# Requires: helm on PATH. No cluster access needed (pure `helm template`).
+# Requires: helm and yq on PATH. No cluster access needed (pure `helm template`).
+# With docker available, the rendered manager configuration is also validated by
+# `wazuh-manager-conf validate` in the manager image.
 # Fetches the chart's dependencies (cert-manager) on every run, so it works
 # from a clean checkout without a manual `helm dependency build` step.
 set -uo pipefail
@@ -17,8 +19,9 @@ helm dependency build "$CHART_DIR" >/dev/null
 pass=0
 fail=0
 
+# Wazuh 5.0 has no default credentials: every render takes the test-only ones.
 render() {
-  helm template "$RELEASE" "$CHART_DIR" "$@"
+  helm template "$RELEASE" "$CHART_DIR" -f "$SCRIPT_DIR/credentials-values.yaml" "$@"
 }
 
 # render_only <template-path> [helm template args...]
@@ -106,7 +109,7 @@ assert_eq "custom labels preserve the built-in dashboard Service app label" \
 
 echo "== default server images match the Wazuh appVersion =="
 app_version=$(yq '.appVersion' "$CHART_DIR/Chart.yaml")
-assert_eq "chart appVersion is 4.14.11" "$app_version" "4.14.11"
+assert_eq "chart appVersion is 5.0.0" "$app_version" "5.0.0"
 for workload in templates/indexer/statefulset.yaml templates/indexer/job.yaml; do
   out=$(render_only "$workload")
   assert_eq "$workload: wazuh-indexer uses the default server version" \
@@ -225,116 +228,22 @@ echo "== #173: single-quoted include() inside a templated config block renders t
 cat >/tmp/wazuh-render-test-173-values.yaml <<'EOF'
 indexer:
   config:
-    internalUsers: |-
-      ---
+    rolesMapping: |-
       _meta:
-        type: "internalusers"
+        type: "rolesmapping"
         config_version: 2
-
-      admin:
-        hash: '{{ include "wazuh.indexer.passwordHash" . }}'
-        reserved: true
+      all_access:
         backend_roles:
-          - "admin"
-        description: "Admin user"
+          - '{{ include "wazuh.indexer.fullname" . }}-admins'
 EOF
 out=$(render_only "$INDEXER_SECURITYCONFIG" -f /tmp/wazuh-render-test-173-values.yaml)
-assert_contains "internalUsers.hash is templated to the actual password hash" "$out" \
-  "hash: '\$2a\$12\$zGWIT7wkPKT/zww3bmMyp.KuWXH4RzgxiB91Q8NGFcqpyPy.R2Rcq'"
+assert_contains "a single-quoted include in rolesMapping renders through tpl" "$out" \
+  "- 'test-wazuh-admins'"
 rm -f /tmp/wazuh-render-test-173-values.yaml
 
 MANAGER_CONFIGMAP=templates/manager/configmap.yaml
 MASTER_STS=templates/manager/master/statefulset.yaml
 WORKER_STS=templates/manager/worker/statefulset.yaml
-FILEBEAT_MOUNT=/var/ossec/data_tmp/exclusion/etc/filebeat/filebeat.yml
-
-echo "== bundled internal options include the Wazuh 4.14.10 rule-tree memory defaults =="
-internal_options=$(render_only "$MANAGER_CONFIGMAP" | yq '.data."internal_options.conf"')
-assert_eq "rule-tree memory warning defaults to 25%" \
-  "$(grep -Fx 'analysisd.rule_tree_memory_warning=25%' <<<"$internal_options")" \
-  'analysisd.rule_tree_memory_warning=25%'
-assert_eq "rule-tree memory limit defaults to 0" \
-  "$(grep -Fx 'analysisd.rule_tree_memory_limit=0' <<<"$internal_options")" \
-  'analysisd.rule_tree_memory_limit=0'
-assert_eq "rootcheck.max_pid defaults to 32768 (Wazuh 4.14.11)" \
-  "$(grep -Fx 'rootcheck.max_pid=32768' <<<"$internal_options")" \
-  'rootcheck.max_pid=32768'
-custom_internal_options=$'analysisd.rule_tree_memory_warning=10%\nanalysisd.rule_tree_memory_limit=20%'
-out=$(render_only "$MANAGER_CONFIGMAP" --set-string "wazuh.internalOptions=$custom_internal_options" | yq '.data."internal_options.conf"')
-assert_eq "wazuh.internalOptions remains an exact full-file override" "$out" "$custom_internal_options"
-
-echo "== #174: archives disabled (default) leaves the image's filebeat.yml alone =="
-out=$(render_only "$MANAGER_CONFIGMAP")
-assert_contains "logall_json stays off on the master" "$out" '<logall_json>no</logall_json>'
-assert_not_contains "no filebeat.yml is added to the ConfigMap" "$out" "filebeat.yml:"
-for sts in "$MASTER_STS" "$WORKER_STS"; do
-  out=$(render_only "$sts")
-  assert_not_contains "no filebeat.yml mount in ${sts##*/manager/}" "$out" "$FILEBEAT_MOUNT"
-done
-
-echo "== #174: wazuh.archives.enabled turns on both halves at once =="
-archives_args=(--set wazuh.archives.enabled=true)
-out=$(render_only "$MANAGER_CONFIGMAP" "${archives_args[@]}")
-assert_not_contains "logall_json is on for master and worker alike" "$out" '<logall_json>no</logall_json>'
-assert_contains "filebeat ships the archives fileset" "$out" 'archives:\n      enabled: true'
-assert_contains "the alerts fileset is left enabled" "$out" 'alerts:\n      enabled: true'
-# The entrypoint seds these lines in place; without them filebeat ships nothing.
-for placeholder in "hosts: ['https://wazuh.indexer:9200']" '#username:' '#password:' \
-                   '#ssl.verification_mode:' '#ssl.certificate_authorities:' '#ssl.certificate:' '#ssl.key:'; do
-  assert_contains "entrypoint placeholder is preserved: $placeholder" "$out" "$placeholder"
-done
-for sts in "$MASTER_STS" "$WORKER_STS"; do
-  out=$(render_only "$sts" "${archives_args[@]}")
-  assert_contains "filebeat.yml is mounted in ${sts##*/manager/}" "$out" "$FILEBEAT_MOUNT"
-done
-
-echo "== #174: the new nested sections are optional (helm upgrade --reuse-values) =="
-# A release upgraded with --reuse-values carries the old release's values, which have no
-# wazuh.archives and no wazuh.filebeat at all. Absent must read as false / "", not explode.
-absent_args=(--set wazuh.archives=null --set wazuh.filebeat=null)
-expect_success "chart renders with both sections absent" render "${absent_args[@]}"
-out=$(render_only "$MANAGER_CONFIGMAP" "${absent_args[@]}")
-assert_contains "absent wazuh.archives reads as disabled" "$out" '<logall_json>no</logall_json>'
-assert_not_contains "absent wazuh.filebeat adds no filebeat.yml" "$out" "filebeat.yml:"
-out=$(render_only "$MASTER_STS" "${absent_args[@]}")
-assert_not_contains "absent sections mount nothing" "$out" "$FILEBEAT_MOUNT"
-expect_success "archives still works with only wazuh.filebeat absent" \
-  render --set wazuh.filebeat=null --set wazuh.archives.enabled=true
-
-echo "== #174: full-file overrides win over wazuh.archives.enabled =="
-# Documented precedence: an override replaces the generated file, so it takes the archives
-# setting with it. Each half can be left off, which ships no archives without failing.
-out=$(render_only "$MANAGER_CONFIGMAP" --set wazuh.archives.enabled=true --set 'wazuh.masterConf=<ossec_config></ossec_config>')
-assert_contains "masterConf wins: master.conf is the override verbatim" "$out" 'master.conf: "<ossec_config></ossec_config>"'
-assert_contains "the worker is still generated, so it keeps logall_json" "$out" '<logall_json>yes</logall_json>'
-out=$(render_only "$MANAGER_CONFIGMAP" --set wazuh.archives.enabled=true --set 'wazuh.workerConf=<ossec_config></ossec_config>')
-assert_contains "workerConf wins: worker.conf is the override verbatim" "$out" 'worker.conf: "<ossec_config></ossec_config>"'
-out=$(render_only "$MANAGER_CONFIGMAP" --set wazuh.archives.enabled=true --set 'wazuh.filebeat.config=# mine')
-assert_contains "filebeat.config wins over the archives fileset" "$out" 'filebeat.yml: "# mine"'
-assert_not_contains "the generated filebeat config is dropped entirely" "$out" 'filebeat.modules'
-assert_contains "but logall_json is still set, so managers write archives nobody ships" "$out" '<logall_json>yes</logall_json>'
-
-echo "== #174: wazuh.filebeat.config replaces the file without enabling archives =="
-override_args=(--set 'wazuh.filebeat.config=# my own filebeat')
-out=$(render_only "$MANAGER_CONFIGMAP" "${override_args[@]}")
-assert_contains "the override replaces the generated config" "$out" '# my own filebeat'
-assert_not_contains "the generated config is not also emitted" "$out" 'filebeat.modules'
-assert_contains "an override alone does not enable archives" "$out" '<logall_json>no</logall_json>'
-out=$(render_only "$MASTER_STS" "${override_args[@]}")
-assert_contains "an override alone still mounts filebeat.yml" "$out" "$FILEBEAT_MOUNT"
-
-echo "== wazuh.syslog.allowedIps restricts the workers' syslog listener =="
-out=$(render_only "$MANAGER_CONFIGMAP")
-assert_contains "default keeps allowed-ips any" "$out" '<allowed-ips>any</allowed-ips>'
-out=$(render_only "$MANAGER_CONFIGMAP" --set 'wazuh.syslog.allowedIps={10.0.0.0/8,192.168.1.10}')
-assert_contains "one allowed-ips per entry (first)" "$out" '<allowed-ips>10.0.0.0/8</allowed-ips>'
-assert_contains "one allowed-ips per entry (second)" "$out" '<allowed-ips>192.168.1.10</allowed-ips>'
-assert_not_contains "any is gone once restricted" "$out" '<allowed-ips>any</allowed-ips>'
-expect_failure "an empty or blank allowedIps fails fast" render_only "$MANAGER_CONFIGMAP" --set 'wazuh.syslog.allowedIps={}'
-out=$(render_only "$MANAGER_CONFIGMAP" --set wazuh.syslog=null)
-assert_contains "absent wazuh.syslog (--reuse-values) keeps any" "$out" '<allowed-ips>any</allowed-ips>'
-out=$(render_only "$MANAGER_CONFIGMAP" --set wazuh.syslog_enable=false --set 'wazuh.syslog.allowedIps={}')
-assert_not_contains "syslog_enable=false renders no syslog remote" "$out" '<connection>syslog</connection>'
 
 echo "== global.networkPolicy.dns drives the DNS egress of every NetworkPolicy =="
 DNS_PORTS='- protocol: UDP|          port: 53|        - protocol: TCP|          port: 53|'
@@ -355,332 +264,16 @@ for np in templates/dashboard/networkpolicy.yaml templates/indexer/networkpolicy
 done
 expect_failure "the schema rejects an unknown DNS peer type" render_only templates/manager/worker/networkpolicy.yaml \
   --set-json 'global.networkPolicy.dns.to=[{"toFQDNs":"x"}]'
-echo "== #185: wazuh.syslog.protocols drives the listener, the ports and the NetworkPolicy =="
-WORKER_SVC=templates/manager/worker/service.yaml
-WORKER_NETPOL=templates/manager/worker/networkpolicy.yaml
-MANAGER_LB=templates/manager/load-balancer.yaml
-# Joins the lines with '|', so a multi-line YAML snippet is matched as one needle
-# (grep -F would otherwise treat each line of the needle as a separate pattern).
-flat() { "$@" | tr '\n' '|'; }
-assert_count() {
-  local name="$1" haystack="$2" needle="$3" want="$4" got
-  got=$(grep -oF -- "$needle" <<<"$haystack" | wc -l | tr -d ' ')
-  if [ "$got" = "$want" ]; then
-    echo "PASS: $name"
-    pass=$((pass + 1))
-  else
-    echo "FAIL: $name (expected $want x '$needle', got $got)"
-    fail=$((fail + 1))
-  fi
-}
-SYSLOG_TCP_REMOTE='<connection>syslog</connection>\n    <port>514</port>\n    <protocol>tcp</protocol>'
-SYSLOG_UDP_REMOTE='<connection>syslog</connection>\n    <port>514</port>\n    <protocol>udp</protocol>'
-NETPOL_TCP_514='- protocol: TCP|          port: 514|'
-NETPOL_UDP_514='- protocol: UDP|          port: 514|'
+echo "== indexer transport TLS: nodes publish their DNS name =="
+out=$(render_only templates/indexer/configmap.yaml)
+assert_contains "publish_host is the pod name under the nodes Service" "$out" 'network.publish_host: ${NODE_NAME}.test-wazuh-indexer-nodes.${KUBERNETES_NAMESPACE}.svc.cluster.local'
+out=$(render_only templates/indexer/configmap.yaml --set indexer.replicas=2)
+assert_contains "seed hosts are the pods' DNS names" "$out" "- test-wazuh-indexer-1.test-wazuh-indexer-nodes.default.svc.cluster.local"
+out=$(render_only templates/indexer/service-nodes.yaml)
+assert_contains "nodes Service publishes not-ready addresses" "$out" "publishNotReadyAddresses: true"
+out=$(render_only templates/indexer/configmap.yaml --set indexer.snapshot.enabled=true)
+assert_contains "snapshot path is path.repo" "$out" '- "/mnt/snapshots"'
 
-out=$(render_only "$MANAGER_CONFIGMAP")
-assert_count "default renders a single syslog remote" "$out" '<connection>syslog</connection>' 1
-assert_contains "default listener is tcp" "$out" "$SYSLOG_TCP_REMOTE"
-out=$(flat render_only "$WORKER_SVC")
-assert_contains "default worker Service exposes syslog-tcp on the named port" "$out" \
-  '- name: syslog-tcp|      protocol: TCP|      port: 514|      targetPort: syslog-tcp|'
-assert_not_contains "default worker Service has no udp syslog" "$out" 'syslog-udp'
-out=$(flat render_only "$WORKER_STS")
-assert_contains "default worker container port is syslog-tcp/TCP" "$out" \
-  '- containerPort: 514|              name: syslog-tcp|              protocol: TCP|'
-assert_not_contains "default worker has no syslog-udp port" "$out" 'syslog-udp'
-out=$(flat render_only "$WORKER_NETPOL")
-assert_contains "default NetworkPolicy allows tcp/514" "$out" "$NETPOL_TCP_514"
-assert_not_contains "default NetworkPolicy no longer opens udp/514" "$out" "$NETPOL_UDP_514"
-out=$(render_only "$MANAGER_LB" --set wazuh.loadBalancer.enabled=true)
-assert_not_contains "default loadBalancer.ports filter leaves syslog out" "$out" 'port: 514'
-out=$(render_only "$MANAGER_CONFIGMAP" --set wazuh.syslog=null)
-assert_contains "absent wazuh.syslog (--reuse-values) keeps the tcp listener" "$out" "$SYSLOG_TCP_REMOTE"
-
-udp_args=(--set-json 'wazuh.syslog.protocols=["udp"]')
-out=$(render_only "$MANAGER_CONFIGMAP" "${udp_args[@]}")
-assert_count "udp only renders a single syslog remote" "$out" '<connection>syslog</connection>' 1
-assert_contains "udp only listener is udp" "$out" "$SYSLOG_UDP_REMOTE"
-out=$(flat render_only "$WORKER_SVC" "${udp_args[@]}")
-assert_contains "udp only worker Service exposes syslog-udp" "$out" \
-  '- name: syslog-udp|      protocol: UDP|      port: 514|      targetPort: syslog-udp|'
-assert_not_contains "udp only worker Service has no tcp syslog" "$out" 'syslog-tcp'
-out=$(flat render_only "$WORKER_STS" "${udp_args[@]}")
-assert_contains "udp only worker container port is syslog-udp/UDP" "$out" \
-  '- containerPort: 514|              name: syslog-udp|              protocol: UDP|'
-out=$(flat render_only "$WORKER_NETPOL" "${udp_args[@]}")
-assert_contains "udp only NetworkPolicy allows udp/514" "$out" "$NETPOL_UDP_514"
-assert_not_contains "udp only NetworkPolicy does not open tcp/514" "$out" "$NETPOL_TCP_514"
-
-both_args=(--set-json 'wazuh.syslog.protocols=["udp","tcp"]' --set-json 'wazuh.syslog.allowedIps=["10.0.0.0/8","192.168.1.10"]')
-out=$(render_only "$MANAGER_CONFIGMAP" "${both_args[@]}")
-assert_count "both renders one syslog remote per protocol" "$out" '<connection>syslog</connection>' 2
-assert_contains "both has a udp remote" "$out" "$SYSLOG_UDP_REMOTE"
-assert_contains "both has a tcp remote" "$out" "$SYSLOG_TCP_REMOTE"
-assert_count "allowedIps are repeated in each remote" "$out" \
-  '<allowed-ips>10.0.0.0/8</allowed-ips>\n    <allowed-ips>192.168.1.10</allowed-ips>\n    <local_ip>0.0.0.0</local_ip>' 2
-out=$(render_only "$MANAGER_CONFIGMAP" "${both_args[@]}" --set global.dualStack.enabled=true)
-assert_count "dual-stack applies to each syslog remote" "$out" \
-  '<allowed-ips>192.168.1.10</allowed-ips>\n    <local_ip>::</local_ip>\n    <ipv6>yes</ipv6>' 2
-out=$(flat render_only "$WORKER_STS" "${both_args[@]}")
-assert_count "both declares two worker container ports" "$out" '- containerPort: 514|' 2
-out=$(flat render_only "$WORKER_SVC" "${both_args[@]}")
-assert_count "both worker Service exposes 514 twice" "$out" 'port: 514|' 2
-out=$(flat render_only "$WORKER_NETPOL" "${both_args[@]}")
-assert_contains "both NetworkPolicy opens udp and tcp/514 in one rule" "$out" "- ports:|        $NETPOL_UDP_514        $NETPOL_TCP_514"
-lb_args=(--set wazuh.loadBalancer.enabled=true --set-json 'wazuh.loadBalancer.ports=[]')
-out=$(flat render_only "$MANAGER_LB" "${both_args[@]}" "${lb_args[@]}")
-assert_contains "empty loadBalancer.ports exposes syslog-udp, targeting the workers' named port" "$out" \
-  '- name: syslog-udp|      protocol: UDP|      port: 514|      targetPort: syslog-udp|'
-assert_contains "empty loadBalancer.ports exposes syslog-tcp, targeting the workers' named port" "$out" \
-  '- name: syslog-tcp|      protocol: TCP|      port: 514|      targetPort: syslog-tcp|'
-out=$(render_only "$MANAGER_LB" "${both_args[@]}" --set wazuh.loadBalancer.enabled=true \
-  --set-json 'wazuh.loadBalancer.ports=["registration","syslog-udp"]')
-assert_contains "loadBalancer.ports can pick syslog-udp" "$out" 'name: syslog-udp'
-assert_not_contains "and leave syslog-tcp out" "$out" 'syslog-tcp'
-out=$(render_only "$MANAGER_LB" "${both_args[@]}" "${lb_args[@]}" --set wazuh.worker.enabled=false)
-assert_not_contains "workers disabled: no syslog on the LoadBalancer" "$out" 'port: 514'
-assert_contains "workers disabled: the master ports stay" "$out" 'name: registration'
-expect_failure "workers disabled: no worker Service" render_only "$WORKER_SVC" "${both_args[@]}" --set wazuh.worker.enabled=false
-out=$(render_only "$MANAGER_LB" "${lb_args[@]}" --set wazuh.syslog_enable=false)
-assert_not_contains "syslog_enable=false: no syslog on the LoadBalancer" "$out" 'port: 514'
-out=$(render_only "$WORKER_NETPOL" --set wazuh.syslog_enable=false)
-assert_not_contains "syslog_enable=false: the NetworkPolicy does not open 514" "$out" 'port: 514'
-
-echo "== wazuh.syslog.networkPolicyFrom restricts who reaches the workers' 514 =="
-out=$(flat render_only "$WORKER_NETPOL")
-assert_contains "default: the syslog rule has no from (any source)" "$out" "${NETPOL_TCP_514}    - ports:|        - protocol: TCP|          port: 1516|"
-from_args=(--set-json 'wazuh.syslog.protocols=["udp","tcp"]'
-           --set-json 'wazuh.syslog.networkPolicyFrom=[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"otel"}}},{"ipBlock":{"cidr":"10.0.0.0/8"}}]')
-out=$(flat render_only "$WORKER_NETPOL" "${from_args[@]}")
-assert_contains "the peers are the from of the syslog rule, for every protocol" "$out" \
-  "${NETPOL_UDP_514}        ${NETPOL_TCP_514}      from:|        - namespaceSelector:|            matchLabels:|              kubernetes.io/metadata.name: otel|        - ipBlock:|            cidr: 10.0.0.0/8|"
-assert_count "the agents and cluster rules keep their own sources" "$out" 'from:|' 2
-out=$(flat render_only "$WORKER_NETPOL" --set wazuh.syslog=null)
-assert_contains "absent wazuh.syslog (--reuse-values) keeps any source" "$out" "${NETPOL_TCP_514}    - ports:|"
-expect_failure "the schema rejects an unknown peer type" render_only "$WORKER_NETPOL" \
-  --set-json 'wazuh.syslog.networkPolicyFrom=[{"fromCidr":"10.0.0.0/8"}]'
-
-expect_failure "the schema rejects an unknown protocol" render_only "$MANAGER_CONFIGMAP" --set-json 'wazuh.syslog.protocols=["tls"]'
-# The template validates too, for values that never went through the schema.
-for bad in '[]' '["tls"]' '["tcp","tcp"]'; do
-  expect_failure "the template rejects protocols=$bad" render_only "$MANAGER_CONFIGMAP" --skip-schema-validation \
-    --set-json "wazuh.syslog.protocols=$bad"
-done
-
-echo "== wazuh.authd.force drives <auth><force> =="
-out=$(render_only "$MANAGER_CONFIGMAP")
-assert_contains "default force key_mismatch" "$out" '<key_mismatch>yes</key_mismatch>'
-assert_contains "default force disconnected_time" "$out" '<disconnected_time enabled=\"yes\">1h</disconnected_time>'
-assert_contains "default force after_registration_time" "$out" '<after_registration_time>1h</after_registration_time>'
-force_args=(--set wazuh.authd.force.keyMismatch=false --set wazuh.authd.force.disconnectedTime.enabled=false
-            --set wazuh.authd.force.disconnectedTime.value=2h --set-string wazuh.authd.force.afterRegistrationTime=0)
-out=$(render_only "$MANAGER_CONFIGMAP" "${force_args[@]}")
-assert_contains "an explicit false is not swallowed by default" "$out" '<key_mismatch>no</key_mismatch>'
-assert_contains "disconnected_time can be disabled and retimed" "$out" '<disconnected_time enabled=\"no\">2h</disconnected_time>'
-assert_contains "after_registration_time 0" "$out" '<after_registration_time>0</after_registration_time>'
-assert_contains "force stays enabled" "$out" '<enabled>yes</enabled>'
-out=$(render_only "$MANAGER_CONFIGMAP" --set wazuh.authd.force.enabled=false)
-assert_contains "force can be disabled" "$out" '<force>\n      <enabled>no</enabled>'
-out=$(render_only "$MANAGER_CONFIGMAP" --set wazuh.authd.force=null)
-assert_contains "absent wazuh.authd.force (--reuse-values) keeps the defaults" "$out" '<after_registration_time>1h</after_registration_time>'
-
-# --- ruleset reload (#184) ---
-RR=(--set autoreload.enabled=true --set wazuh.rulesetReload.enabled=true)
-expect_success "ruleset reload disabled by default renders" render
-# --reuse-values from a chart without the block (e.g. 2.2.0): the release values have no rulesetReload.
-expect_success "ruleset reload block absent renders" render --set wazuh.rulesetReload=null
-out=$(render --set wazuh.rulesetReload=null 2>/dev/null)
-assert_not_contains "no ruleset reload objects when the block is absent" "$out" "ruleset-reload"
-out=$(render 2>/dev/null)
-assert_not_contains "no ruleset reload objects by default" "$out" "ruleset-reload"
-expect_failure "ruleset reload without autoreload fails" render --set wazuh.rulesetReload.enabled=true
-err=$(render --set wazuh.rulesetReload.enabled=true 2>&1 >/dev/null)
-assert_contains "guard message names autoreload" "$err" "wazuh.rulesetReload.enabled requires autoreload.enabled"
-expect_success "ruleset reload with autoreload renders" render "${RR[@]}"
-expect_failure "ruleset reload without the master fails" render "${RR[@]}" --set wazuh.master.enabled=false
-err=$(render "${RR[@]}" --set wazuh.master.enabled=false 2>&1 >/dev/null)
-assert_contains "guard message names the master" "$err" "wazuh.rulesetReload.enabled requires wazuh.master.enabled"
-expect_failure "schema rejects unknown rulesetReload key" render --set wazuh.rulesetReload.bogus=1
-
-RR_JOB=templates/manager/ruleset-reload/job.yaml
-job_env() { yq ".spec.template.spec.containers[0].env[] | select(.name == \"$1\") | .value"; }
-out=$(render_only "$RR_JOB" "${RR[@]}")
-assert_contains "job helm hook" "$out" "helm.sh/hook: post-install,post-upgrade,post-rollback"
-assert_contains "job helm hook delete policy" "$out" "helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded"
-assert_contains "job argo hook" "$out" "argocd.argoproj.io/hook: PostSync"
-assert_contains "job argo hook delete policy" "$out" "argocd.argoproj.io/hook-delete-policy: BeforeHookCreation,HookSucceeded"
-assert_eq "hooks on the Job metadata, not the pod template" "$(yq '.spec.template.metadata.annotations["helm.sh/hook"] // "none"' <<<"$out")" "none"
-assert_eq "job backoffLimit 0" "$(yq '.spec.backoffLimit' <<<"$out")" "0"
-assert_eq "job deadline = timeout + 50" "$(yq '.spec.activeDeadlineSeconds' <<<"$out")" "290"
-assert_eq "job timeout default" "$(job_env TIMEOUT_SECONDS <<<"$out")" "240"
-assert_eq "job container drops all capabilities" "$(yq '.spec.template.spec.containers[0].securityContext.capabilities.drop[0]' <<<"$out")" "ALL"
-assert_eq "job container read-only root" "$(yq '.spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem' <<<"$out")" "true"
-assert_eq "job container no privilege escalation" "$(yq '.spec.template.spec.containers[0].securityContext.allowPrivilegeEscalation' <<<"$out")" "false"
-assert_eq "job container securityContext can be overridden" "$(render_only "$RR_JOB" "${RR[@]}" --set wazuh.rulesetReload.securityContext.readOnlyRootFilesystem=false | yq '.spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem')" "false"
-assert_eq "job uses the manager image" "$(yq '.spec.template.spec.containers[0].image' <<<"$out")" "wazuh/wazuh-manager:4.14.11"
-assert_eq "job api url" "$(job_env WAZUH_API_URL <<<"$out")" "https://test-wazuh:55000"
-assert_eq "expected nodes, 2 workers" "$(render_only "$RR_JOB" "${RR[@]}" --set wazuh.worker.replicas=2 | job_env EXPECTED_NODES)" "test-wazuh-manager-master-0,test-wazuh-manager-worker-0,test-wazuh-manager-worker-1"
-assert_eq "expected nodes, workers disabled" "$(render_only "$RR_JOB" "${RR[@]}" --set wazuh.worker.enabled=false | job_env EXPECTED_NODES)" "test-wazuh-manager-master-0"
-assert_eq "worker sts empty when workers disabled" "$(render_only "$RR_JOB" "${RR[@]}" --set wazuh.worker.enabled=false | job_env WORKER_STS)" ""
-out=$(render_only "$RR_JOB" "${RR[@]}" --set wazuh.apiCred.existingSecret=my-api)
-assert_contains "job reads the existing api secret" "$out" "name: my-api"
-assert_not_contains "job does not read the default api secret" "$out" "wazuh-api-cred"
-out=$(render_only templates/manager/ruleset-reload/role.yaml "${RR[@]}")
-assert_contains "role limited to the master sts" "$out" "- test-wazuh-manager-master"
-assert_contains "role limited to the worker sts" "$out" "- test-wazuh-manager-worker"
-assert_not_contains "role grants no exec" "$out" "pods/exec"
-out=$(render_only templates/manager/master/networkpolicy.yaml "${RR[@]}")
-assert_contains "master netpol lets the job reach the api" "$out" "app: test-wazuh-ruleset-reload"
-out=$(render_only templates/manager/master/networkpolicy.yaml)
-assert_not_contains "master netpol unchanged when disabled" "$out" "ruleset-reload"
-expect_success "ruleset reload with master netpol disabled renders" render "${RR[@]}" --set wazuh.master.networkPolicy.enabled=false
-
-# --- Cluster key: inline (wazuh.key) vs existing Secret ---------------------------
-SECRET_CK=templates/manager/secret-cluster-key.yaml
-MASTER_STS=templates/manager/master/statefulset.yaml
-WORKER_STS=templates/manager/worker/statefulset.yaml
-MANAGER_CM=templates/manager/configmap.yaml
-
-out=$(render_only "$SECRET_CK")
-assert_contains "default renders the wazuh-cluster-key Secret" "$out" "name: wazuh-cluster-key"
-assert_eq "default Secret carries wazuh.key" "$(yq '.data.key' <<<"$out" | base64 -d)" "c98b62a9b6169ac5f67dae55ae4a9088"
-out=$(render_only "$MASTER_STS")
-assert_contains "master reads the default Secret" "$out" 'name: "wazuh-cluster-key"'
-assert_contains "master reads key \"key\" by default" "$out" 'key: "key"'
-out=$(render_only "$MANAGER_CM")
-assert_contains "ossec.conf carries the cluster key placeholder" "$out" "<key>to_be_replaced_by_cluster_key</key>"
-assert_not_contains "ossec.conf does not inline the cluster key" "$out" "c98b62a9b6169ac5f67dae55ae4a9088"
-
-CK=(--set wazuh.clusterKey.existingSecret=my-cluster-key --set wazuh.clusterKey.existingSecretKey=WAZUH_CLUSTER_KEY)
-assert_eq "existingSecret: no wazuh-cluster-key Secret rendered" "$(render_only "$SECRET_CK" "${CK[@]}" 2>/dev/null | grep -c 'kind: Secret')" "0"
-out=$(render_only "$MASTER_STS" "${CK[@]}")
-assert_contains "master reads the existing Secret" "$out" 'name: "my-cluster-key"'
-assert_contains "master reads the configured key" "$out" 'key: "WAZUH_CLUSTER_KEY"'
-assert_not_contains "master no longer references the default Secret" "$out" "wazuh-cluster-key"
-out=$(render_only "$WORKER_STS" "${CK[@]}")
-assert_contains "worker reads the existing Secret" "$out" 'name: "my-cluster-key"'
-assert_contains "worker reads the configured key" "$out" 'key: "WAZUH_CLUSTER_KEY"'
-out=$(render_only "$MASTER_STS" --set wazuh.clusterKey.existingSecret=my-cluster-key)
-assert_contains "existingSecretKey defaults to key" "$out" 'key: "key"'
-
-# clusterKey block absent (helm upgrade --reuse-values from 2.3.x)
-expect_success "missing clusterKey block: Secret renders" render_only "$SECRET_CK" --set wazuh.clusterKey=null
-expect_success "missing clusterKey block: master renders" render_only "$MASTER_STS" --set wazuh.clusterKey=null
-expect_success "missing clusterKey block: worker renders" render_only "$WORKER_STS" --set wazuh.clusterKey=null
-out=$(render_only "$MASTER_STS" --set wazuh.clusterKey=null)
-assert_contains "missing clusterKey block: master reads the default Secret" "$out" 'name: "wazuh-cluster-key"'
-assert_contains "missing clusterKey block: master reads key \"key\"" "$out" 'key: "key"'
-
-# autoreload: a new wazuh.key must roll the managers
-AR=(--set autoreload.enabled=true)
-a=$(render_only "$MASTER_STS" "${AR[@]}" --set wazuh.key=0123456789abcdef0123456789abcdef)
-b=$(render_only "$MASTER_STS" "${AR[@]}" --set wazuh.key=fedcba9876543210fedcba9876543210)
-assert_contains "autoreload: master carries the cluster key checksum" "$a" "checksum/cluster-key-secret:"
-expect_success "autoreload: master pod template changes with wazuh.key" test "$a" != "$b"
-a=$(render_only "$WORKER_STS" "${AR[@]}" --set wazuh.key=0123456789abcdef0123456789abcdef)
-b=$(render_only "$WORKER_STS" "${AR[@]}" --set wazuh.key=fedcba9876543210fedcba9876543210)
-assert_contains "autoreload: worker carries the cluster key checksum" "$a" "checksum/cluster-key-secret:"
-expect_success "autoreload: worker pod template changes with wazuh.key" test "$a" != "$b"
-out=$(render_only "$MASTER_STS" "${AR[@]}" "${CK[@]}")
-assert_not_contains "autoreload: no cluster key checksum with an existing Secret" "$out" "checksum/cluster-key-secret:"
-out=$(render_only "$MASTER_STS" --set wazuh.key=0123456789abcdef0123456789abcdef)
-assert_not_contains "autoreload off: no cluster key checksum" "$out" "checksum/cluster-key-secret:"
-
-# --- external internal_users.yml ----------------------------------------------
-echo "== internal_users.yml stays chart-managed unless an existing Secret is set =="
-INDEXER_STS=templates/indexer/statefulset.yaml
-INDEXER_JOB=templates/indexer/job.yaml
-INTERNAL_USERS_PATH=/usr/share/wazuh-indexer/config/opensearch-security/internal_users.yml
-legacy_security=$(render_only "$INDEXER_SECURITYCONFIG")
-assert_contains "default Secret includes internal_users.yml" "$legacy_security" '  internal_users.yml: |-'
-assert_contains "default internal users still include the demo admin" "$legacy_security" 'description: "Demo admin user"'
-out=$(render_only "$INDEXER_SECURITYCONFIG" --set-string indexer.config.internalUsersExistingSecret=)
-assert_eq "an empty external Secret name leaves the generated Secret unchanged" "$out" "$legacy_security"
-# Helm removes a defaulted key set to null, reproducing old --reuse-values releases without it.
-out=$(render_only "$INDEXER_SECURITYCONFIG" --set indexer.config.internalUsersExistingSecret=null)
-assert_eq "a missing/null external Secret name keeps the legacy Secret" "$out" "$legacy_security"
-out=$(render_only "$INDEXER_SECURITYCONFIG" --set-string 'indexer.config.internalUsers=# custom internal users')
-assert_contains "legacy inline internalUsers still overrides the generated file" "$out" '# custom internal users'
-assert_not_contains "legacy inline internalUsers does not add demo users" "$out" 'description: "Demo admin user"'
-for workload in "$INDEXER_STS" "$INDEXER_JOB"; do
-  legacy_workload=$(render_only "$workload")
-  assert_not_contains "$workload: no external users volume by default" "$legacy_workload" 'name: indexer-internal-users'
-  out=$(flat render_only "$workload")
-  assert_contains "$workload: default users mount still uses indexer-security" "$out" \
-    "- name: indexer-security|              mountPath: $INTERNAL_USERS_PATH|              subPath: internal_users.yml|              readOnly: true"
-  out=$(render_only "$workload" --set indexer.config.internalUsersExistingSecret=null)
-  assert_eq "$workload: missing/null new field leaves the workload unchanged" "$out" "$legacy_workload"
-done
-
-echo "== an external Secret supplies only internal_users.yml to both indexer workloads =="
-external_users_args=(--set indexer.config.internalUsersExistingSecret=external-internal-users)
-expect_success "rendering does not require the external Secret to exist" render "${external_users_args[@]}"
-out=$(render_only "$INDEXER_SECURITYCONFIG" "${external_users_args[@]}")
-assert_not_contains "external mode omits internal_users.yml from the generated Secret" "$out" '  internal_users.yml:'
-assert_not_contains "external mode emits no internal-user hashes" "$out" 'hash:'
-assert_not_contains "external mode emits no demo user definitions" "$out" 'description: "Demo'
-for security_file in roles.yml roles_mapping.yml config.yml; do
-  assert_contains "external mode retains $security_file" "$out" "  $security_file: |-"
-done
-for workload in "$INDEXER_STS" "$INDEXER_JOB"; do
-  out=$(render_only "$workload" "${external_users_args[@]}")
-  # Normalize indentation and optional YAML quotes to compare the shared mount/volume structure.
-  compact=$(sed -e 's/^[[:space:]]*//' -e 's/"//g' <<<"$out" | tr '\n' '|')
-  assert_contains "$workload: only the users file uses the external volume" "$compact" \
-    "- name: indexer-internal-users|mountPath: $INTERNAL_USERS_PATH|subPath: internal_users.yml|readOnly: true"
-  assert_contains "$workload: users volume references the supplied Secret" "$compact" \
-    '- name: indexer-internal-users|secret:|secretName: external-internal-users|'
-  assert_contains "$workload: external volume projects the fixed users key" "$compact" \
-    'items:|- key: internal_users.yml|path: internal_users.yml|'
-  external_volume=$(awk '/^- name:/ {capture=($0 == "- name: indexer-internal-users"); volume=0; next} capture && /^secret:$/ {volume=1} capture && volume {print}' \
-    <<<"$(sed -e 's/^[[:space:]]*//' -e 's/"//g' <<<"$out")")
-  assert_contains "$workload: external Secret keeps restrictive permissions" "$external_volume" 'defaultMode: 0600'
-  assert_not_contains "$workload: the external Secret/key is required" "$external_volume" 'optional: true'
-  for security_file in roles.yml roles_mapping.yml config.yml; do
-    assert_contains "$workload: $security_file stays on indexer-security" "$compact" \
-      "- name: indexer-security|mountPath: /usr/share/wazuh-indexer/config/opensearch-security/$security_file|subPath: $security_file|readOnly: true"
-  done
-  assert_contains "$workload: the remaining files still use the managed Secret" "$out" 'secretName: test-wazuh-securityconfig'
-done
-out=$(render_only "$INDEXER_JOB" --set-json 'indexer.config.internalUsersExistingSecret="{{ .Release.Name }}-users"')
-assert_contains "the external Secret name is literal, not evaluated with tpl" "$out" '{{ .Release.Name }}-users'
-
-echo "== external users retain custom mappings and security-file overrides =="
-out=$(render_only "$INDEXER_SECURITYCONFIG" "${external_users_args[@]}" \
-  --set dashboard.cred.username=external-dashboard --set dashboard.cred.existingSecret=external-dashboard-credentials)
-assert_count "both dashboard role mappings use the explicitly configured username" "$out" '- "external-dashboard"' 2
-assert_not_contains "external mode does not map the default dashboard username" "$out" '- "kibanaserver"'
-out=$(render_only "$INDEXER_SECURITYCONFIG" "${external_users_args[@]}" \
-  --set-string 'indexer.config.roles=# custom roles' \
-  --set-string 'indexer.config.rolesMapping=# custom mappings' \
-  --set-string 'indexer.config.securityConfig=# custom security config')
-for marker in '# custom roles' '# custom mappings' '# custom security config'; do
-  assert_contains "external users preserve $marker" "$out" "$marker"
-done
-out=$(render_only "$INDEXER_STS" "${external_users_args[@]}" --set indexer.fullnameOverride=custom-indexer)
-assert_contains "a custom indexer fullname keeps the managed security Secret reference" "$out" 'secretName: custom-indexer-securityconfig'
-assert_contains "a custom indexer fullname does not change the external Secret name" "$out" 'external-internal-users'
-
-echo "== external users reject conflicting sources and the chart-managed Secret name =="
-expect_failure "external Secret and nonempty internalUsers cannot be combined" render "${external_users_args[@]}" \
-  --set-string 'indexer.config.internalUsers=# conflicting inline users'
-assert_contains "the conflict error names internalUsers" "$(cat /tmp/wazuh-render-test.err)" 'internalUsers'
-assert_contains "the conflict error names internalUsersExistingSecret" "$(cat /tmp/wazuh-render-test.err)" 'internalUsersExistingSecret'
-expect_failure "the external Secret cannot be the chart-managed securityconfig Secret" render \
-  --set indexer.config.internalUsersExistingSecret=test-wazuh-securityconfig
-assert_contains "the same-name error explains the chart-managed Secret conflict" "$(cat /tmp/wazuh-render-test.err)" 'chart-managed'
-expect_failure "the same-name guard follows indexer.fullnameOverride" render --set indexer.fullnameOverride=custom-indexer \
-  --set indexer.config.internalUsersExistingSecret=custom-indexer-securityconfig
-assert_contains "the custom-name error identifies the conflicting setting" "$(cat /tmp/wazuh-render-test.err)" 'internalUsersExistingSecret'
-
-echo "== disabling the indexer renders no external users resources =="
-expect_success "external users do not require an enabled indexer" render "${external_users_args[@]}" --set indexer.enabled=false --set externalIndexer.enabled=true
-for resource in "$INDEXER_STS" "$INDEXER_JOB" "$INDEXER_SECURITYCONFIG"; do
-  expect_failure "indexer disabled: no $resource" render_only "$resource" "${external_users_args[@]}" --set indexer.enabled=false --set externalIndexer.enabled=true
-done
-
-# --- securityadmin Job name (pod-name-prefix policy agents) ----------------------
 echo "== securityadmin Job is not a name-prefix of the indexer StatefulSet =="
 out=$(render_only templates/indexer/job.yaml)
 assert_contains "Job is named <fullname>-indexer-securityadmin" "$out" "name: test-wazuh-indexer-securityadmin"
@@ -717,11 +310,11 @@ assert_contains "Certificate secret is api-tls" "$out" "secretName: api-tls"
 assert_contains "Certificate carries the master Service name" "$out" '- "test-wazuh.default.svc.cluster.local"'
 assert_contains "Certificate carries the extra dnsName" "$out" '- "api.internal.example"'
 assert_contains "Certificate is signed by the chart CA issuer" "$out" "name: test-wazuh-ca-issuer"
-for sts in "$MASTER_STS" "$WORKER_STS"; do
-  out=$(render_only "$sts" "${cert_args[@]}")
-  assert_contains "$sts mounts server.crt from api-tls" "$out" "mountPath: /wazuh-config-mount/api/configuration/ssl/server.crt"
-  assert_contains "$sts mounts server.key from api-tls" "$out" "mountPath: /wazuh-config-mount/api/configuration/ssl/server.key"
-done
+out=$(render_only "$MASTER_STS" "${cert_args[@]}")
+assert_contains "the master mounts api-tls for apid" "$out" "secretName: api-tls"
+assert_contains "the init container installs apid from api-tls" "$out" "mountPath: /certs-api"
+out=$(render_only "$WORKER_STS" "${cert_args[@]}")
+assert_not_contains "workers do not serve the API certificate" "$out" "api-tls"
 expect_failure "chart CA issuer needs certificates.enabled" render_only "$API_CERT" "${cert_args[@]}" --set certificates.enabled=false
 out=$(render_only "$API_CERT" "${cert_args[@]}" --set certificates.enabled=false --set wazuh.api.certificate.issuerRef.name=le --set wazuh.api.certificate.issuerRef.kind=ClusterIssuer)
 assert_contains "a custom issuerRef works without the chart CA" "$out" "kind: ClusterIssuer"
@@ -769,8 +362,57 @@ assert_contains "extra public name is kept" "$out" '- "api.example.net"'
 assert_not_contains "no Service name SAN" "$out" "test-wazuh.default.svc"
 assert_not_contains "no fullname SAN" "$out" '- "test-wazuh"'
 expect_failure "serviceNames=false without any public name must fail" render_only "$API_CERT" --set wazuh.api.certificate.enabled=true --set wazuh.api.certificate.serviceNames=false --set wazuh.api.certificate.issuerRef.name=le
-out=$(render_only "$API_BACKENDTLS" "${api_gw_args[@]}" --set wazuh.api.certificate.serviceNames=false)
+out=$(render_only "$API_BACKENDTLS" "${api_gw_args[@]}" --set wazuh.api.certificate.serviceNames=false --set wazuh.api.endpoint.host=wazuh-api.example.com)
 assert_contains "caCertificateRef mode works without Service names (Gateway host is validated)" "$out" 'hostname: "wazuh-api.example.com"'
+
+echo "== the dashboard and the agents call an endpoint the API certificate matches =="
+DASHBOARD_CONFIG=templates/dashboard/configmap.yaml
+DASHBOARD_DEPLOYMENT=templates/dashboard/deployment.yaml
+AGENT_DS=templates/agent/daemonset.yaml
+api_host() { yq '.data."opensearch_dashboards.yml"' | yq '."wazuh_core.hosts".default | .url + ":" + (.port | tostring)'; }
+api_ca() { yq -o=json -I=0 '.spec.template.spec.volumes[] | select(.name == "api-ca") | del(.name) | del(.secret.defaultMode)'; }
+agent_env() { NAME="$1" yq '.spec.template.spec.containers[0].env[] | select(.name == strenv(NAME)) | .value'; }
+manager_ca='{"secret":{"secretName":"test-wazuh-manager-tls","items":[{"key":"ca.crt","path":"ca.crt"}]}}'
+api_tls_ca='{"secret":{"secretName":"api-tls","items":[{"key":"ca.crt","path":"ca.crt"}]}}'
+endpoint_ca='{"configMap":{"name":"edge-ca","items":[{"key":"ca.crt","path":"ca.crt"}]}}'
+assert_eq "default: the dashboard calls the master Service" "$(render_only "$DASHBOARD_CONFIG" | api_host)" "https://test-wazuh:55000"
+assert_eq "default: the dashboard trusts the manager certificate's CA, without its key" "$(render_only "$DASHBOARD_DEPLOYMENT" | api_ca)" "$manager_ca"
+assert_eq "default: so do the agents" "$(render_only "$AGENT_DS" --set agent.enabled=true | api_ca)" "$manager_ca"
+assert_eq "the dashboard trusts the CA of the API certificate" "$(render_only "$DASHBOARD_DEPLOYMENT" "${cert_args[@]}" | api_ca)" "$api_tls_ca"
+assert_eq "so do the agents" "$(render_only "$AGENT_DS" --set agent.enabled=true "${cert_args[@]}" | api_ca)" "$api_tls_ca"
+assert_eq "public CA: the dashboard calls the Gateway host" "$(render_only "$DASHBOARD_CONFIG" "${pub_cert_args[@]}" | api_host)" "https://wazuh-api.example.com:443"
+out=$(render_only "$DASHBOARD_DEPLOYMENT" "${pub_cert_args[@]}")
+assert_eq "public CA: no private CA is mounted" "$(api_ca <<<"$out")" ""
+assert_contains "public CA: the dashboard still verifies, with the system CAs" "$out" '/etc/pki/tls/certs/ca-bundle.crt "$conf/certs/manager-ca.pem"'
+assert_contains "public CA: the dashboard may reach the Gateway" "$(render_only templates/dashboard/networkpolicy.yaml "${pub_cert_args[@]}")" "port: 443"
+out=$(render_only "$AGENT_DS" --set agent.enabled=true "${pub_cert_args[@]}")
+assert_eq "public CA: the agents call the Gateway host" "$(agent_env API_URL <<<"$out")" "https://wazuh-api.example.com:443"
+assert_eq "public CA: the agents use the system CAs" "$(agent_env API_CA_FILE <<<"$out")" ""
+assert_contains "public CA: the agents may reach the Gateway" "$(render_only templates/agent/networkpolicy.yaml --set agent.enabled=true "${pub_cert_args[@]}")" "port: 443"
+no_edge_args=("${pub_cert_args[@]}" --set wazuh.api.gateway.listenerSet.enabled=false)
+expect_failure "public CA without a chart-managed HTTPS listener needs wazuh.api.endpoint.host" render "${no_edge_args[@]}"
+expect_failure "a chart-managed HTTP listener is no endpoint either" render "${pub_cert_args[@]}" --set wazuh.api.gateway.tls.enabled=false
+endpoint_args=("${no_edge_args[@]}" --set wazuh.api.endpoint.host=api.example.net --set wazuh.api.endpoint.caCertificateRef.name=edge-ca)
+assert_eq "endpoint.host: the API port of the master Service by default" "$(render_only "$DASHBOARD_CONFIG" "${endpoint_args[@]}" | api_host)" "https://api.example.net:55000"
+assert_eq "endpoint.port overrides it" "$(render_only "$DASHBOARD_CONFIG" "${endpoint_args[@]}" --set wazuh.api.endpoint.port=8443 | api_host)" "https://api.example.net:8443"
+assert_eq "endpoint.host set to the Gateway host: port 443" "$(render_only "$DASHBOARD_CONFIG" "${no_edge_args[@]}" --set wazuh.api.endpoint.host=wazuh-api.example.com | api_host)" "https://wazuh-api.example.com:443"
+assert_eq "endpoint.caCertificateRef: the dashboard trusts it" "$(render_only "$DASHBOARD_DEPLOYMENT" "${endpoint_args[@]}" | api_ca)" "$endpoint_ca"
+assert_eq "endpoint.caCertificateRef: the agents trust it" "$(render_only "$AGENT_DS" --set agent.enabled=true "${endpoint_args[@]}" | api_ca)" "$endpoint_ca"
+
+echo "== external indexer: one URL for the managers and the dashboard =="
+for host in https://idx.example.com idx.example.com https://idx.example.com/; do
+  ext_args=(--set indexer.enabled=false --set externalIndexer.enabled=true --set "externalIndexer.host=$host")
+  want=https://idx.example.com:9200
+  out=$(render_only templates/manager/configmap.yaml "${ext_args[@]}")
+  for role in master worker; do
+    assert_contains "$host: $role.conf" "$(yq ".data.\"$role.conf\"" <<<"$out")" "<host>$want</host>"
+  done
+  for sts in "$MASTER_STS" "$WORKER_STS"; do
+    assert_eq "$host: WAZUH_INDEXER_HOSTS in $sts" "$(render_only "$sts" "${ext_args[@]}" | agent_env WAZUH_INDEXER_HOSTS)" "$want"
+  done
+  assert_eq "$host: opensearch.hosts" "$(render_only "$DASHBOARD_CONFIG" "${ext_args[@]}" | yq '.data."opensearch_dashboards.yml"' | yq '."opensearch.hosts"')" "$want"
+done
+expect_failure "no indexer at all fails" render --set indexer.enabled=false
 
 echo "== Gateway peers on the master NetworkPolicy =="
 MASTER_NETPOL=templates/manager/master/networkpolicy.yaml
@@ -810,6 +452,280 @@ out=$(render_only "$MASTER_STS" --set wazuh.api=null)
 assert_not_contains "master does not mount api-tls with wazuh.api=null" "$out" "name: api-certs"
 out=$(render_only "$MASTER_NETPOL" --set wazuh.api=null)
 assert_not_contains "no Gateway rule with wazuh.api=null" "$out" "Gateway data plane"
+
+echo "== Wazuh 5.0: credentials are required, never defaulted or generated =="
+CREDS=templates/secret-credentials.yaml
+expect_failure "no credentials: the render fails" helm template "$RELEASE" "$CHART_DIR"
+out=$(helm template "$RELEASE" "$CHART_DIR" 2>&1)
+assert_contains "the failure names the missing credentials value" "$out" "is required (or set credentials.existingSecret"
+out=$(render_only "$CREDS")
+for key in WAZUH_INDEXER_ADMIN_PASSWORD WAZUH_INDEXER_KIBANASERVER_PASSWORD WAZUH_INDEXER_MANAGER_PASSWORD \
+           WAZUH_MANAGER_API_PASSWORD WAZUH_MANAGER_WUI_PASSWORD WAZUH_ENROLLMENT_PASSWORD WAZUH_CLUSTER_KEY; do
+  assert_contains "credentials Secret carries $key" "$out" "$key:"
+done
+expect_failure "existingSecret: no chart-managed credentials Secret" render_only "$CREDS" --set credentials.existingSecret=mine
+out=$(render_only "$MASTER_STS" --set credentials.existingSecret=mine)
+assert_contains "existingSecret: the managers read it" "$out" "name: \"mine\""
+expect_failure "a cluster key of the wrong length fails" render --set credentials.clusterKey=short
+expect_failure "an API password without a digit fails" render --set credentials.apiPassword=NoDigitsAtAllHere
+expect_failure "an API password under 12 characters fails" render --set credentials.apiDashboardPassword=Short1
+expect_failure "an indexer password without a special character fails" render --set credentials.indexerManagerPassword=NoSpecialChar123
+expect_failure "an indexer password without an uppercase letter fails" render --set credentials.indexerAdminPassword=lower-case-123
+out=$(helm template "$RELEASE" "$CHART_DIR" -f "$SCRIPT_DIR/credentials-values.yaml" --set credentials.indexerDashboardPassword=NoSpecialChar123 2>&1)
+assert_contains "the password failure names the value and the rule" "$out" "credentials.indexerDashboardPassword: Wazuh 5.0 needs 12 to 64 characters"
+expect_failure "syslog_enable fails: 5.0 has no manager syslog listener" render --set wazuh.syslog_enable=true
+expect_failure "indexer.config.internalUsers fails with 5.0" render --set indexer.config.internalUsers=x
+
+expect_failure "an API password without a symbol fails (the manager applies the indexer policy)" render --set credentials.apiPassword=NoSymbolsHere123
+expect_failure "a password with a character outside the 5.0 alphabet fails" render --set 'credentials.indexerAdminPassword=Str0ng!Pass#2026'
+expect_failure "a password under 12 characters fails" render --set credentials.indexerAdminPassword=Aa1.short
+expect_failure "a password over 64 characters fails" render --set credentials.apiPassword=Aa1-$(printf 'x%.0s' $(seq 1 62))
+out=$(render_only "$CREDS" --set wazuh.manager.enrollmentPassword=false --set credentials.enrollmentPassword=null)
+assert_not_contains "no enrollment password needed without password enrollment" "$out" "WAZUH_ENROLLMENT_PASSWORD"
+expect_failure "runAsUser on the indexer fails: 5.0 starts as root" render --set indexer.securityContext.runAsUser=1000
+expect_failure "runAsNonRoot on the dashboard fails" render --set dashboard.securityContext.runAsNonRoot=true
+expect_failure "runAsUser on a manager fails" render --set wazuh.master.securityContext.runAsUser=101
+expect_success "runAsUser 0 is accepted" render --set indexer.securityContext.runAsUser=0
+
+echo "== Wazuh 5.0: probes, certificate checks and startup =="
+expect_success "autoreload renders (checksums point at existing templates)" render --set autoreload.enabled=true
+out=$(render_only templates/dashboard/deployment.yaml --set dashboard.enable_ssl=true)
+assert_contains "enable_ssl: probes use HTTPS" "$out" "scheme: HTTPS"
+out=$(render_only templates/dashboard/deployment.yaml)
+assert_not_contains "plain HTTP probes by default" "$out" "scheme: HTTPS"
+assert_contains "the dashboard has a startup probe for its first saved-objects import" "$out" "startupProbe:"
+assert_contains "the startup probe allows 30 minutes" "$out" "failureThreshold: 180"
+out=$(render_only "$MASTER_STS" --set global.dualStack.enabled=true)
+assert_contains "dual stack: the entrypoint binds the listeners to ::" "$out" 'name: WAZUH_REMOTE_BIND_ADDR
+              value: "::"'
+out=$(render_only templates/indexer/networkpolicy.yaml --set indexer.networkPolicy.enabled=true)
+assert_contains "the indexer may reach 443 for threat-intelligence content" "$out" "port: 443"
+out=$(render_only templates/indexer/statefulset.yaml)
+assert_contains "the indexer init checks the node certificate against its CA" "$out" "openssl verify -CAfile /certs-node/ca.crt"
+out=$(render_only "$MASTER_STS")
+assert_contains "the manager init checks its certificate against its CA" "$out" "openssl verify -CAfile /certs-raw/ca.crt"
+assert_contains "authd.pass is not world-readable" "$out" "defaultMode: 0400"
+assert_contains "the init container installs authd.pass readable by authd (root:wazuh-manager 0640)" "$out" "install -o 0 -g 101 -m 0640 /authd/authd.pass /pvc-etc/authd.pass"
+assert_not_contains "authd.pass is not copied through /wazuh-config-mount (keeps the Secret's 0400)" "$out" "/wazuh-config-mount/etc/authd.pass"
+out=$(render_only templates/indexer/job.yaml)
+assert_contains "securityadmin fails clearly when the indexer never comes up" "$out" "did not come up in 10 minutes"
+
+echo "== Wazuh 5.0: manager configuration and StatefulSets =="
+out=$(render_only "$MANAGER_CONFIGMAP")
+assert_contains "master.conf is a 5.0 <wazuh_config>" "$out" "<wazuh_config>"
+assert_contains "the 5.0 agent listener is on 1517" "$out" "<port>1517</port>"
+assert_contains "master node_type" "$out" "<node_type>master</node_type>"
+assert_contains "worker node_type" "$out" "<node_type>worker</node_type>"
+assert_not_contains "no 4.x <ossec_config>" "$out" "<ossec_config>"
+for sts in "$MASTER_STS" "$WORKER_STS"; do
+  out=$(render_only "$sts")
+  assert_contains "$sts mounts /etc/wazuh-manager" "$out" "mountPath: /etc/wazuh-manager"
+  assert_contains "$sts has the init container" "$out" "name: init-manager"
+  assert_not_contains "$sts sets no fsGroup" "$out" "fsGroup"
+done
+out=$(render_only "$MASTER_STS")
+assert_contains "the master gets the API password" "$out" "key: WAZUH_MANAGER_API_PASSWORD"
+out=$(render_only "$WORKER_STS")
+assert_not_contains "workers do not get the API passwords" "$out" "WAZUH_MANAGER_API_PASSWORD"
+
+# remoted runs as wazuh-manager and writes merged.mg into each group directory: a copy through
+# /wazuh-config-mount is made by root and ends in "merged.mg ... Permission denied".
+for sts in "$MASTER_STS" "$WORKER_STS"; do
+  out=$(render_only "$sts")
+  init=$(yq '.spec.template.spec.initContainers[] | select(.name == "init-manager")' <<<"$out")
+  assert_contains "$sts: the init container creates the group directory as wazuh-manager 0770" "$init" \
+    'install -d -o 101 -g 101 -m 0770 "/pvc-etc/shared/example"'
+  assert_contains "$sts: the init container installs agent.conf as wazuh-manager 0660" "$init" \
+    'install -o 101 -g 101 -m 0660 "/chart-conf/example-agent.conf" "/pvc-etc/shared/example/agent.conf"'
+  assert_eq "$sts: the init container reads the group files from the manager ConfigMap" \
+    "$(yq '.volumeMounts[] | select(.mountPath == "/chart-conf") | .name' <<<"$init")" "config"
+  assert_not_contains "$sts: group files are not copied through /wazuh-config-mount" "$out" "/wazuh-config-mount/etc/shared"
+done
+groups='wazuh.agentGroupConf=[{"name":"linux","agent":"<agent_config/>"},{"name":"db.prod_1","agent":""}]'
+out=$(render_only "$MASTER_STS" --set-json "$groups")
+assert_contains "every group of wazuh.agentGroupConf gets its directory" "$out" 'install -d -o 101 -g 101 -m 0770 "/pvc-etc/shared/db.prod_1"'
+assert_not_contains "a group dropped from the values is no longer installed" "$out" "/pvc-etc/shared/example"
+out=$(render_only "$MANAGER_CONFIGMAP" --set-json "$groups")
+assert_eq "the manager ConfigMap carries each group's agent.conf" "$(yq '.data."linux-agent.conf"' <<<"$out")" "<agent_config/>"
+out=$(render_only "$MASTER_STS" --set-json 'wazuh.agentGroupConf=[]')
+assert_not_contains "without groups the init container does not mount the ConfigMap" "$out" "/chart-conf"
+expect_failure "a group name that is not a plain file name fails" render --set-json 'wazuh.agentGroupConf=[{"name":"a b","agent":""}]'
+if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+  image=$(render_only "$MASTER_STS" | awk '/image: .*wazuh-manager/{gsub(/"/,"",$2); print $2; exit}')
+  tmp=$(mktemp -d)
+  for role in master worker; do
+    render_only "$MANAGER_CONFIGMAP" | yq ".data.\"$role.conf\"" \
+      | sed 's|<key></key>|<key>TestOnlyClusterKey00000000000000</key>|' > "$tmp/$role.conf"
+  done
+  if out=$(docker run --rm -v "$tmp:/conf:ro" --entrypoint sh "$image" -c \
+      'for f in /conf/master.conf /conf/worker.conf; do /var/wazuh-manager/bin/wazuh-manager-conf -H /var/wazuh-manager --skip-file-checks -f $f validate || exit 1; done' 2>&1); then
+    echo "PASS: $image validates the rendered master and worker configuration"; pass=$((pass + 1))
+  else
+    echo "FAIL: $image rejects the rendered configuration: $out"; fail=$((fail + 1))
+  fi
+  rm -rf "$tmp"
+else
+  echo "SKIP: docker not available, wazuh-manager-conf validate not run"
+fi
+
+echo "== Wazuh 5.0: indexer security configuration =="
+out=$(render_only "$INDEXER_SECURITYCONFIG")
+assert_not_contains "the chart does not ship internal_users.yml" "$out" "internal_users.yml"
+assert_contains "wazuh-manager is mapped to wazuh_manager" "$out" '- "wazuh-manager"'
+assert_contains "kibanaserver is mapped to dashboard_server" "$out" "dashboard_server:"
+assert_contains "the 5.0 roles.yml defines wazuh_manager" "$out" "wazuh_manager:"
+out=$(render_only templates/indexer/statefulset.yaml)
+assert_contains "the indexer has the init container" "$out" "name: init-indexer"
+assert_contains "the indexer gets NODES_DN" "$out" "name: NODES_DN"
+assert_contains "the indexer gets the wazuh-manager password" "$out" "key: WAZUH_INDEXER_MANAGER_PASSWORD"
+out=$(render_only templates/indexer/job.yaml)
+assert_contains "securityadmin uses the 5.0 tool path" "$out" "plugins/wazuh-indexer-security/tools/securityadmin.sh"
+assert_not_contains "securityadmin never applies internal users" "$out" "internalusers"
+
+out=$(render_only templates/indexer/statefulset.yaml)
+assert_contains "a configuration change rolls the indexer without autoreload" "$out" "checksum/configmap:"
+assert_contains "a security configuration change rolls the indexer" "$out" "checksum/securityconfig:"
+assert_contains "the indexer is ready only when its security plugin is UP" "$out" "_plugins/_security/health"
+
+echo "== Wazuh 5.0: dashboard =="
+out=$(render_only templates/dashboard/configmap.yaml)
+assert_contains "the dashboard calls the API as wazuh-internal-client" "$out" "username: wazuh-internal-client"
+assert_contains "wazuh_core.hosts is configured" "$out" "wazuh_core.hosts:"
+out=$(render_only templates/dashboard/deployment.yaml)
+assert_contains "the dashboard gets the wazuh-internal-client password" "$out" "key: WAZUH_MANAGER_WUI_PASSWORD"
+assert_contains "the dashboard has the init container" "$out" "name: init-dashboard"
+
+echo "== Wazuh 5.0: no 4.x paths left =="
+# The agent DaemonSet (agent.enabled) installs under /var/ossec by design.
+out=$(render --set agent.enabled=false)
+assert_not_contains "no server component references /var/ossec" "$out" "/var/ossec"
+assert_not_contains "no server component references filebeat" "$out" "filebeat"
+
+echo "== Wazuh 5.0 agent DaemonSet =="
+out=$(render)
+assert_not_contains "the agent is off by default" "$out" "name: test-wazuh-agent"
+out=$(render_only templates/agent/daemonset.yaml --set agent.enabled=true)
+assert_contains "the agent runs the official 5.0 image" "$out" "image: wazuh/wazuh-agent:5.0.0"
+assert_contains "the agent runs the chart's entrypoint" "$out" '"/agent-config/agent.sh"'
+assert_contains "the agent is named after the node" "$out" 'value: "$(K8S_NODE_NAME)"'
+assert_contains "the agent prefixes the node name" "$(render_only templates/agent/daemonset.yaml --set agent.enabled=true --set agent.namePrefix=k8s-)" 'value: "k8s-$(K8S_NODE_NAME)"'
+assert_contains "tokens are minted on the master API" "$out" 'value: "https://test-wazuh.default.svc:55000"'
+assert_contains "tokens send agents to the worker Service" "$out" 'value: "test-wazuh-manager-worker.default.svc"'
+assert_contains "the API superuser password comes from the credentials Secret" "$out" "key: WAZUH_MANAGER_API_PASSWORD"
+assert_contains "the agent identity lives on the node" "$out" "path: /var/lib/default-test-wazuh-agent"
+assert_contains "the agent state hostPath is configurable" "$(render_only templates/agent/daemonset.yaml --set agent.enabled=true --set agent.stateHostPath=/srv/agent)" "path: /srv/agent"
+assert_contains "the agent sees the node's processes" "$out" "hostPID: true"
+assert_not_contains "the agent keeps the pod network by default" "$out" "hostNetwork: true"
+assert_contains "the node is mounted read-only at /host" "$out" "mountPath: /host"
+assert_contains "the node's dpkg database replaces the container's" "$out" "mountPath: /var/lib/dpkg"
+assert_contains "the node's os-release replaces the container's" "$out" "mountPath: /etc/os-release"
+assert_contains "the agent runs on every node" "$out" "operator: Exists"
+out=$(render_only templates/agent/daemonset.yaml --set agent.enabled=true --set agent.hostNetwork=true)
+assert_contains "agent.hostNetwork shares the node network" "$out" "hostNetwork: true"
+assert_contains "agent.hostNetwork keeps cluster DNS" "$out" "dnsPolicy: ClusterFirstWithHostNet"
+out=$(render_only templates/agent/configmap.yaml --set agent.enabled=true)
+assert_contains "the agent config has the 5.0 endpoint placeholder" "$out" "<endpoint>MANAGER_ENDPOINT</endpoint>"
+assert_contains "FIM watches node paths" "$out" "<directories>/host/etc,/host/usr/bin,/host/usr/sbin,/host/boot</directories>"
+assert_eq "agent.localfiles is shipped as a list for the entrypoint" "$(yq '.data.localfiles' <<<"$out")" \
+  "/host/var/log/auth.log
+/host/var/log/syslog
+/host/var/log/secure
+/host/var/log/messages"
+assert_contains "ossec.conf leaves the log files to the entrypoint" "$(yq '.data."ossec.conf"' <<<"$out")" "<!-- LOCALFILES -->"
+assert_not_contains "no log file is configured before the node is known" "$(yq '.data."ossec.conf"' <<<"$out")" "<localfile>"
+# One list for Debian- and RHEL-family nodes: the entrypoint configures the files that are on
+# the node, so logcollector does not log "(1103): Could not open file" for the others.
+agent_sh=$(yq '.data."agent.sh"' <<<"$out")
+tmp=$(mktemp -d)
+touch "$tmp/syslog"
+printf '%s\n' "$tmp/syslog" "$tmp/secure" "$tmp/app-*.log" > "$tmp/localfiles"
+blocks=$(
+  log() { echo "agent.sh: $*"; }
+  eval "$(sed -n '/^localfile_blocks() {$/,/^}$/p' <<<"$agent_sh")"
+  localfile_blocks "$tmp/localfiles" 2>"$tmp/stderr"
+)
+assert_contains "a log file on the node is configured" "$blocks" "<location>$tmp/syslog</location>"
+assert_not_contains "a log file missing on the node is left out" "$blocks" "<location>$tmp/secure</location>"
+assert_contains "a wildcard pattern is passed on to the agent" "$blocks" "<location>$tmp/app-*.log</location>"
+assert_eq "the skipped file is named in one log line" "$(cat "$tmp/stderr")" \
+  "agent.sh: log files not on this node, not collected: $tmp/secure"
+rm -rf "$tmp"
+assert_contains "rootcheck is off" "$out" "<rootcheck>
+        <disabled>yes</disabled>"
+assert_contains "SCA is off by default" "$out" "<enabled>no</enabled>"
+assert_contains "the entrypoint is shipped" "$out" "wazuh-agent-auth"
+out=$(render_only templates/agent/networkpolicy.yaml --set agent.enabled=true)
+assert_contains "agents may reach the master API" "$out" "port: 55000"
+assert_contains "agents may reach the worker listener" "$out" "port: 1517"
+assert_contains "the agent policy allows DNS" "$out" "port: 53"
+out=$(render_only templates/manager/master/networkpolicy.yaml --set agent.enabled=true)
+assert_contains "the master accepts agent pods" "$out" "app: test-wazuh-agent"
+expect_failure "an external manager needs API credentials for the agent" render --set agent.enabled=true --set wazuh.enabled=false
+expect_success "an external manager with an API Secret renders" render --set agent.enabled=true --set wazuh.enabled=false --set agent.apiCred.existingSecret=api --set agent.joinManager.managerHost=m.example --set agent.joinManager.workerHost=w.example
+
+echo "== agent-only release: no server credentials, no server workloads =="
+# Without credentials-values.yaml on purpose: the fixture would hide a required server credential.
+agent_only() {
+  helm template "$RELEASE" "$CHART_DIR" --set wazuh.enabled=false --set indexer.enabled=false --set dashboard.enabled=false \
+    --set certificates.enabled=false --set agent.enabled=true --set agent.apiCred.existingSecret=api \
+    --set agent.joinManager.managerHost=m.example --set agent.joinManager.workerHost=w.example "$@"
+}
+expect_success "an agent-only release renders without credentials" agent_only
+out=$(agent_only)
+assert_eq "it holds only the agent" "$(yq -N 'select(.kind) | .kind + "/" + .metadata.name' <<<"$out" | sort | paste -sd' ' -)" \
+  "ConfigMap/test-wazuh-agent DaemonSet/test-wazuh-agent NetworkPolicy/test-wazuh-agent"
+out=$(agent_only --show-only "$AGENT_DS")
+assert_eq "external manager: the agents call its API" "$(agent_env API_URL <<<"$out")" "https://m.example:55000"
+assert_eq "external manager: verified with the system CAs by default" "$(api_ca <<<"$out")" ""
+out=$(agent_only --show-only "$AGENT_DS" --set agent.joinManager.caCertificateRef.name=edge-ca)
+assert_eq "external manager: a trusted CA can be set" "$(api_ca <<<"$out")" "$endpoint_ca"
+assert_eq "external manager: the entrypoint uses it" "$(agent_env API_CA_FILE <<<"$out")" "/api-ca/ca.crt"
+creds_for() { # <enabled component>: the credentials Secret of a release with only that component
+  local args=() c
+  for c in indexer dashboard wazuh; do args+=(--set "$c.enabled=$([ "$c" = "$1" ] && echo true || echo false)"); done
+  render_only "$CREDS" "${args[@]}" --set externalIndexer.enabled=true | yq '.data | keys | sort | join(" ")'
+}
+assert_eq "indexer only: its three accounts" "$(creds_for indexer)" \
+  "WAZUH_INDEXER_ADMIN_PASSWORD WAZUH_INDEXER_KIBANASERVER_PASSWORD WAZUH_INDEXER_MANAGER_PASSWORD"
+assert_eq "dashboard only: its two accounts" "$(creds_for dashboard)" "WAZUH_INDEXER_KIBANASERVER_PASSWORD WAZUH_MANAGER_WUI_PASSWORD"
+assert_eq "managers only: no indexer admin or dashboard account" "$(creds_for wazuh)" \
+  "WAZUH_CLUSTER_KEY WAZUH_ENROLLMENT_PASSWORD WAZUH_INDEXER_MANAGER_PASSWORD WAZUH_MANAGER_API_PASSWORD WAZUH_MANAGER_WUI_PASSWORD"
+
+echo "== agent entrypoint: API verification and replacing an existing agent =="
+assert_not_contains "curl never skips certificate verification" "$(grep curl <<<"$agent_sh")" "-sSfk"
+assert_not_contains "nor with the long option" "$agent_sh" "--insecure"
+out=$(render_only "$AGENT_DS" --set agent.enabled=true)
+assert_eq "replacing an existing agent is off by default" "$(agent_env REPLACE_DISCONNECTED_FOR <<<"$out")" ""
+out=$(render_only "$AGENT_DS" --set agent.enabled=true --set agent.replaceExisting.enabled=true)
+assert_eq "agent.replaceExisting waits 1h by default" "$(agent_env REPLACE_DISCONNECTED_FOR <<<"$out")" "1h"
+for bad in 0s 0 1 1h30m ''; do
+  expect_failure "agent.replaceExisting.disconnectedFor='$bad' fails" render --set agent.enabled=true \
+    --set agent.replaceExisting.enabled=true --set-string "agent.replaceExisting.disconnectedFor=$bad"
+done
+# Runs the entrypoint's API functions with a curl that records its arguments. $1: agents the DELETE removes.
+delete_agent() {
+  local removed="$1" calls; calls=$(mktemp)
+  (
+    log() { :; }
+    curl() {
+      echo "$*" >>"$calls"
+      case "$*" in
+        *authenticate*) echo jwt ;;
+        *DELETE*) echo "{\"data\": {\"affected_items\": [], \"total_affected_items\": $removed}, \"error\": 0}" ;;
+        *) echo '{"data": {"affected_items": [{"id": "007"}], "total_affected_items": 1}}' ;;
+      esac
+    }
+    API_URL=https://api API_USER=u API_PASSWORD=p API_CA_FILE=/api-ca/ca.crt AGENT_NAME=node-1 REPLACE_DISCONNECTED_FOR=1h
+    for f in api_curl api_login delete_stale_agent; do eval "$(sed -n "/^$f() {\$/,/^}\$/p" <<<"$agent_sh")"; done
+    delete_stale_agent
+  )
+  echo "rc=$?"; cat "$calls"; rm -f "$calls"
+}
+out=$(delete_agent 1)
+assert_contains "a stale agent is replaced" "$out" "rc=0"
+assert_contains "only disconnected agents are deleted, after the delay" "$out" "agents_list=007&status=disconnected,never_connected&older_than=1h"
+assert_eq "every API call trusts only the given CA" "$(grep -c -- '--cacert /api-ca/ca.crt' <<<"$out")" "3"
+assert_contains "an agent the manager kept is not reported as replaced" "$(delete_agent 0)" "rc=1"
 
 echo
 echo "==================================="
