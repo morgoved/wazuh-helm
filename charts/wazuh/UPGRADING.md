@@ -1,5 +1,29 @@
 # Upgrading
 
+## 2.5.6 → 2.5.7
+
+The default manager, indexer and dashboard images move from Wazuh 4.14.11 to
+[4.14.12](https://documentation.wazuh.com/current/release-notes/release-4-14-12.html).
+If your values pin these image tags, update all three to `4.14.12` as well.
+
+No values change is required.
+
+Following [upstream](https://github.com/wazuh/wazuh/pull/41249), the chart's default
+`ossec.conf` adds `!kRSA` to the `wazuh-authd` cipher list, so agent enrollment (port 1515)
+no longer accepts static-RSA key exchange. Agents and `agent-auth` keep enrolling: they
+negotiate TLS 1.3 or ECDHE. Only an enrollment client that is limited to TLS 1.2 and offers
+nothing but static-RSA suites now fails the handshake. Already enrolled agents are not
+affected. Releases that replace the whole file through `wazuh.masterConf` or
+`wazuh.workerConf` keep their own `<ciphers>` value; add `!kRSA` there.
+
+The release also changes some Wazuh behavior that the chart does not control; see the
+release notes above. In particular, an existing Azure Storage `<path>` with a literal `%`
+before `Y`, `y`, `m`, `d`, `j`, `H` or `%` must now write it as `%%`.
+
+The image changes restart the affected pods according to their update strategies;
+allow for service interruptions during the upgrade. The separately maintained
+`kinseii/wazuh-agent:4.14.1` image is unchanged.
+
 ## 2.5.5 → 2.5.6
 
 The default manager, indexer and dashboard images move from Wazuh 4.14.10 to

@@ -106,7 +106,7 @@ assert_eq "custom labels preserve the built-in dashboard Service app label" \
 
 echo "== default server images match the Wazuh appVersion =="
 app_version=$(yq '.appVersion' "$CHART_DIR/Chart.yaml")
-assert_eq "chart appVersion is 4.14.11" "$app_version" "4.14.11"
+assert_eq "chart appVersion is 4.14.12" "$app_version" "4.14.12"
 for workload in templates/indexer/statefulset.yaml templates/indexer/job.yaml; do
   out=$(render_only "$workload")
   assert_eq "$workload: wazuh-indexer uses the default server version" \
@@ -468,6 +468,14 @@ for bad in '[]' '["tls"]' '["tcp","tcp"]'; do
     --set-json "wazuh.syslog.protocols=$bad"
 done
 
+echo "== authd refuses static-RSA key exchange (Wazuh 4.14.12) =="
+out=$(render_only "$MANAGER_CONFIGMAP")
+for conf in master.conf worker.conf; do
+  assert_eq "$conf: authd ciphers match the upstream 4.14.12 default" \
+    "$(yq ".data.\"$conf\"" <<<"$out" | grep -o '<ciphers>.*</ciphers>')" \
+    '<ciphers>HIGH:!ADH:!EXP:!MD5:!RC4:!3DES:!CAMELLIA:!kRSA:@STRENGTH</ciphers>'
+done
+
 echo "== wazuh.authd.force drives <auth><force> =="
 out=$(render_only "$MANAGER_CONFIGMAP")
 assert_contains "default force key_mismatch" "$out" '<key_mismatch>yes</key_mismatch>'
@@ -518,7 +526,7 @@ assert_eq "job container drops all capabilities" "$(yq '.spec.template.spec.cont
 assert_eq "job container read-only root" "$(yq '.spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem' <<<"$out")" "true"
 assert_eq "job container no privilege escalation" "$(yq '.spec.template.spec.containers[0].securityContext.allowPrivilegeEscalation' <<<"$out")" "false"
 assert_eq "job container securityContext can be overridden" "$(render_only "$RR_JOB" "${RR[@]}" --set wazuh.rulesetReload.securityContext.readOnlyRootFilesystem=false | yq '.spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem')" "false"
-assert_eq "job uses the manager image" "$(yq '.spec.template.spec.containers[0].image' <<<"$out")" "wazuh/wazuh-manager:4.14.11"
+assert_eq "job uses the manager image" "$(yq '.spec.template.spec.containers[0].image' <<<"$out")" "wazuh/wazuh-manager:4.14.12"
 assert_eq "job api url" "$(job_env WAZUH_API_URL <<<"$out")" "https://test-wazuh:55000"
 assert_eq "expected nodes, 2 workers" "$(render_only "$RR_JOB" "${RR[@]}" --set wazuh.worker.replicas=2 | job_env EXPECTED_NODES)" "test-wazuh-manager-master-0,test-wazuh-manager-worker-0,test-wazuh-manager-worker-1"
 assert_eq "expected nodes, workers disabled" "$(render_only "$RR_JOB" "${RR[@]}" --set wazuh.worker.enabled=false | job_env EXPECTED_NODES)" "test-wazuh-manager-master-0"
