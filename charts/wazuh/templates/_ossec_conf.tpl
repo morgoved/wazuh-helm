@@ -271,7 +271,7 @@
     </force>
     <purge>no</purge>
     <use_password>yes</use_password>
-    <ciphers>HIGH:!ADH:!EXP:!MD5:!RC4:!3DES:!CAMELLIA:@STRENGTH</ciphers>
+    <ciphers>HIGH:!ADH:!EXP:!MD5:!RC4:!3DES:!CAMELLIA:!kRSA:@STRENGTH</ciphers>
     <ssl_verify_host>no</ssl_verify_host>
     <ssl_manager_cert>/var/ossec/etc/sslmanager.cert</ssl_manager_cert>
     <ssl_manager_key>/var/ossec/etc/sslmanager.key</ssl_manager_key>
