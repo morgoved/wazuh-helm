@@ -10,6 +10,10 @@ annotations:
   artifacthub.io/changes: |
     - kind: fixed
       description: "Route the manager LoadBalancer by named targetPort so registration/api reach only the master and agents-events only the workers (numeric targetPorts fanned every port out to both node types)"
+    - kind: fixed
+      description: "Derive the manager container ports and the manager NetworkPolicy ingress from the backend targetPort instead of the Service port, so a remapped Service port (e.g. API on 443/55000) no longer misroutes the LoadBalancer or blocks the real listener"
+    - kind: fixed
+      description: "With wazuh.worker.enabled=false, the master now declares the agent-events port (and allows it in its NetworkPolicy), keeping agent events reachable through the LoadBalancer in single-node deployments"
     - kind: changed
       description: "Update Wazuh manager, indexer and dashboard images to 4.14.12"
     - kind: security

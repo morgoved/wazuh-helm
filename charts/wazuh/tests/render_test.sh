@@ -819,6 +819,40 @@ assert_not_contains "master does not mount api-tls with wazuh.api=null" "$out" "
 out=$(render_only "$MASTER_NETPOL" --set wazuh.api=null)
 assert_not_contains "no Gateway rule with wazuh.api=null" "$out" "Gateway data plane"
 
+echo "== manager LoadBalancer routes by named backend port (port != targetPort) =="
+# The manager LoadBalancer references the manager ports by NAME; the pod's containerPort
+# (and the NetworkPolicy ingress) must therefore carry the real backend port (targetPort),
+# not the Service-facing .port, or a remapped Service port would misroute the traffic.
+remap_args=(--set-json 'wazuh.master.service.ports=[{"name":"registration","protocol":"TCP","port":1515,"targetPort":1515},{"name":"api","protocol":"TCP","port":443,"targetPort":55000}]')
+out=$(flat render_only "$MASTER_STS" "${remap_args[@]}")
+assert_contains "master container port 'api' uses the backend targetPort" "$out" \
+  '- containerPort: 55000|              name: api|'
+assert_not_contains "master container port 'api' is not the Service port 443" "$out" 'containerPort: 443'
+out=$(flat render_only "$MASTER_NETPOL" "${remap_args[@]}")
+assert_contains "master NetworkPolicy opens the backend port 55000, not the Service port" "$out" \
+  '- protocol: TCP|          port: 55000|'
+out=$(flat render_only "$MANAGER_LB" "${remap_args[@]}" --set wazuh.loadBalancer.enabled=true \
+  --set-json 'wazuh.loadBalancer.ports=["api"]')
+assert_contains "LoadBalancer exposes api on 443 but targets the named backend port" "$out" \
+  '- name: api|      protocol: TCP|      port: 443|      targetPort: api|'
+
+echo "== manager LoadBalancer keeps agent events reachable when workers are disabled =="
+# In cluster mode agents-events lives on the workers only; single-node (no workers) the master
+# serves agent events, so it must declare the named port for the LoadBalancer target to resolve.
+out=$(render_only "$MASTER_STS")
+assert_not_contains "cluster mode: the master does not declare agents-events (workers serve events)" \
+  "$out" 'name: agents-events'
+noworker_args=(--set wazuh.worker.enabled=false)
+out=$(flat render_only "$MASTER_STS" "${noworker_args[@]}")
+assert_contains "single-node: the master declares the agents-events container port" "$out" \
+  '- containerPort: 1514|              name: agents-events|'
+out=$(flat render_only "$MASTER_NETPOL" "${noworker_args[@]}")
+assert_contains "single-node: the master NetworkPolicy allows agent events on 1514" "$out" \
+  '- protocol: TCP|          port: 1514|'
+out=$(flat render_only "$MANAGER_LB" "${noworker_args[@]}" --set wazuh.loadBalancer.enabled=true)
+assert_contains "single-node: the LoadBalancer still routes agents-events (to the master)" "$out" \
+  '- name: agents-events|      protocol: TCP|      port: 1514|      targetPort: agents-events|'
+
 echo
 echo "==================================="
 echo "PASS: $pass  FAIL: $fail"
