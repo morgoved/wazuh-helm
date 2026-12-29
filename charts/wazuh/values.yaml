@@ -754,6 +754,7 @@ wazuh:
       enabled: false
       secret: {} # @schema type: [object, array]; additionalProperties: true; skipProperties: true
   ## @param wazuh.loadBalancer.enabled Enable LoadBalancer service for external agent connections
+  ## @param wazuh.loadBalancer.nameOverride Override the LoadBalancer Service name; empty uses `<fullname>-manager-lb`. Set it to adopt an existing Service in place and keep the same cloud LB/IP.
   ## @param wazuh.loadBalancer.annotations Annotations for LoadBalancer service
   ## @param wazuh.loadBalancer.ports Inline array of port names to expose; empty means all ports are included
   ## @param wazuh.loadBalancer.loadBalancerSourceRanges List of CIDR ranges allowed to reach the LoadBalancer; rendered whenever non-empty
@@ -762,6 +763,7 @@ wazuh:
   ## @param wazuh.loadBalancer.allocateLoadBalancerNodePorts Whether to allocate node ports for the LoadBalancer; omitted if null
   loadBalancer:
     enabled: false
+    nameOverride: ""
     annotations: {} # @schema additionalProperties: true; skipProperties: true
     ports: ["registration", "agents-events"]
     loadBalancerSourceRanges: []
