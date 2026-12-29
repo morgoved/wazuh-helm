@@ -611,6 +611,9 @@ dashboard:
       metadataUrl: ""
       idpEntityId: ""
       enableSSL: false
+      ## TLS protocol versions the plugin offers to the IdP when fetching SAML metadata over HTTPS.
+      ## Empty = plugin default (may cap at TLSv1.2). Set e.g. ["TLSv1.3"] when the IdP enforces it.
+      enabledSslProtocols: []
       pemtrustedcasFilePath: ""
       pemtrustedcasContent: |-
         -----BEGIN CERTIFICATE-----
