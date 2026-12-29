@@ -853,6 +853,43 @@ out=$(flat render_only "$MANAGER_LB" "${noworker_args[@]}" --set wazuh.loadBalan
 assert_contains "single-node: the LoadBalancer still routes agents-events (to the master)" "$out" \
   '- name: agents-events|      protocol: TCP|      port: 1514|      targetPort: agents-events|'
 
+echo "== containerPort stays numeric when targetPort is a name or omitted =="
+# targetPort may be a name or absent, but containerPort must always be numeric: a named or
+# missing targetPort falls back to the Service .port (NetworkPolicy keeps the name, which is valid).
+named_master_args=(--set-json 'wazuh.master.service.ports=[{"name":"api","protocol":"TCP","port":55000,"targetPort":"api"}]')
+out=$(flat render_only "$MASTER_STS" "${named_master_args[@]}")
+assert_contains "master named targetPort falls back to numeric .port on containerPort" "$out" \
+  '- containerPort: 55000|              name: api|'
+assert_not_contains "master containerPort is never a port name" "$out" 'containerPort: api'
+out=$(flat render_only "$MASTER_NETPOL" "${named_master_args[@]}")
+assert_contains "master NetworkPolicy keeps the named targetPort" "$out" \
+  '- protocol: TCP|          port: api|'
+
+omit_master_args=(--set-json 'wazuh.master.service.ports=[{"name":"registration","protocol":"TCP","port":1515}]')
+out=$(flat render_only "$MASTER_STS" "${omit_master_args[@]}")
+assert_contains "master omitted targetPort falls back to .port on containerPort" "$out" \
+  '- containerPort: 1515|              name: registration|'
+out=$(flat render_only "$MASTER_NETPOL" "${omit_master_args[@]}")
+assert_contains "master NetworkPolicy omitted targetPort falls back to .port" "$out" \
+  '- protocol: TCP|          port: 1515|'
+
+named_worker_args=(--set-json 'wazuh.worker.service.ports=[{"name":"agents-events","protocol":"TCP","port":1514,"targetPort":"agents-events"}]')
+out=$(flat render_only "$WORKER_STS" "${named_worker_args[@]}")
+assert_contains "worker named targetPort falls back to numeric .port on containerPort" "$out" \
+  '- containerPort: 1514|              name: agents-events|'
+assert_not_contains "worker containerPort is never a port name" "$out" 'containerPort: agents-events'
+out=$(flat render_only "$WORKER_NETPOL" "${named_worker_args[@]}")
+assert_contains "worker NetworkPolicy keeps the named targetPort" "$out" \
+  '- protocol: TCP|          port: agents-events|'
+
+omit_worker_args=(--set-json 'wazuh.worker.service.ports=[{"name":"agents-events","protocol":"TCP","port":1514}]')
+out=$(flat render_only "$WORKER_STS" "${omit_worker_args[@]}")
+assert_contains "worker omitted targetPort falls back to .port on containerPort" "$out" \
+  '- containerPort: 1514|              name: agents-events|'
+out=$(flat render_only "$WORKER_NETPOL" "${omit_worker_args[@]}")
+assert_contains "worker NetworkPolicy omitted targetPort falls back to .port" "$out" \
+  '- protocol: TCP|          port: 1514|'
+
 echo
 echo "==================================="
 echo "PASS: $pass  FAIL: $fail"

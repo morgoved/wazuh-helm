@@ -258,7 +258,7 @@ spec:
                    not the Service-facing .port: the manager LoadBalancer references these ports
                    by name, and a named targetPort resolves to the pod's containerPort number. */}}
             {{- range .Values.wazuh.master.service.ports }}
-            - containerPort: {{ .targetPort }}
+            - containerPort: {{ if regexMatch "^[0-9]+$" (toString .targetPort) }}{{ .targetPort | int }}{{ else }}{{ .port }}{{ end }}
               name: {{ .name }}
             {{- end }}
             {{- if not .Values.wazuh.worker.enabled }}
@@ -266,7 +266,7 @@ spec:
                    declare the worker ports by name for the LoadBalancer's named targetPort to
                    resolve on this pod. In cluster mode these names live on the workers only. */}}
             {{- range .Values.wazuh.worker.service.ports }}
-            - containerPort: {{ .targetPort }}
+            - containerPort: {{ if regexMatch "^[0-9]+$" (toString .targetPort) }}{{ .targetPort | int }}{{ else }}{{ .port }}{{ end }}
               name: {{ .name }}
             {{- end }}
             {{- end }}
