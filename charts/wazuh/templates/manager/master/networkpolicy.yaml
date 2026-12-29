@@ -15,9 +15,17 @@ spec:
     - Egress
   ingress:
     - ports:
+        {{- /* NetworkPolicy matches the pod-side port (targetPort), not the Service .port. */}}
         {{- range .Values.wazuh.master.service.ports }}
         - protocol: {{ .protocol | default "TCP" }}
-          port: {{ .port }}
+          port: {{ .targetPort | default .port }}
+        {{- end }}
+        {{- if not .Values.wazuh.worker.enabled }}
+        {{- /* Single-node: the master serves agent events, so allow the worker ports too. */}}
+        {{- range .Values.wazuh.worker.service.ports }}
+        - protocol: {{ .protocol | default "TCP" }}
+          port: {{ .targetPort | default .port }}
+        {{- end }}
         {{- end }}
       from:
         - podSelector:

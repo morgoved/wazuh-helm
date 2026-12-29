@@ -1788,6 +1788,9 @@
             "loadBalancerSourceRanges": {
               "type": "array"
             },
+            "nameOverride": {
+              "type": "string"
+            },
             "ports": {
               "type": "array",
               "items": {

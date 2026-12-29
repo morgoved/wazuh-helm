@@ -15,9 +15,10 @@ spec:
     - Egress
   ingress:
     - ports:
+        {{- /* NetworkPolicy matches the pod-side port (targetPort), not the Service .port. */}}
         {{- range .Values.wazuh.worker.service.ports }}
         - protocol: {{ .protocol | default "TCP" }}
-          port: {{ .port }}
+          port: {{ .targetPort | default .port }}
         {{- end }}
     {{- if .Values.wazuh.syslog_enable }}
     - ports:
