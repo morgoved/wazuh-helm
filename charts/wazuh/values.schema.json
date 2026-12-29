@@ -756,6 +756,9 @@
                 "enabled": {
                   "type": "boolean"
                 },
+                "enabledSslProtocols": {
+                  "type": "array"
+                },
                 "exchangeKey": {
                   "type": "string"
                 },
