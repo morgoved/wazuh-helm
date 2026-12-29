@@ -1,6 +1,6 @@
 # wazuh-kubernetes-helm-chart
 
-![Version: 2.5.7](https://img.shields.io/badge/Version-2.5.7-informational?style=flat-square)
+![Version: 2.5.8](https://img.shields.io/badge/Version-2.5.8-informational?style=flat-square)
 ![AppVersion: 4.14.12](https://img.shields.io/badge/AppVersion-4.14.12-informational?style=flat-square)
 [![Artifact Hub](https://img.shields.io/endpoint?url=https://artifacthub.io/badge/repository/wazuh-helm-morgoved)](https://artifacthub.io/packages/search?repo=wazuh-helm-morgoved)
 

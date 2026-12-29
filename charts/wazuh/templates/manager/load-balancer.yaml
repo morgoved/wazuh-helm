@@ -26,13 +26,20 @@ spec:
   {{- if not (kindIs "invalid" .Values.wazuh.loadBalancer.allocateLoadBalancerNodePorts) }}
   allocateLoadBalancerNodePorts: {{ .Values.wazuh.loadBalancer.allocateLoadBalancerNodePorts }}
   {{- end }}
+  {{- /* This Service aggregates master-only ports (registration, api) and worker-only ports
+         (agents-events, syslog) behind a single selector that matches both node types. Every
+         targetPort is referenced by NAME, not by number: a numeric targetPort would make every
+         selected pod an endpoint regardless of whether it listens, fanning each port out to the
+         wrong node type. A named targetPort only resolves on pods that declare a containerPort
+         with that name, so master-only names land on the master and worker-only names on the
+         workers. The container port names come from the same .name as the service ports. */}}
   ports:
   {{- range .Values.wazuh.master.service.ports }}
   {{- if or (empty $.Values.wazuh.loadBalancer.ports) (has .name $.Values.wazuh.loadBalancer.ports) }}
     - name: {{ .name }}
       protocol: {{ .protocol | default "TCP" }}
       port: {{ .port }}
-      targetPort: {{ .targetPort }}
+      targetPort: {{ .name }}
   {{- end }}
   {{- end }}
   {{- range .Values.wazuh.worker.service.ports }}
@@ -40,11 +47,9 @@ spec:
     - name: {{ .name }}
       protocol: {{ .protocol | default "TCP" }}
       port: {{ .port }}
-      targetPort: {{ .targetPort }}
+      targetPort: {{ .name }}
   {{- end }}
   {{- end }}
-  {{- /* the selector also matches the master, which has no syslog listener: the named
-         targetPort only exists on the workers, so only they become endpoints */}}
   {{- if and .Values.wazuh.syslog_enable .Values.wazuh.worker.enabled }}
   {{- range include "wazuh.syslog.protocols" . | fromJsonArray }}
   {{- $name := printf "syslog-%s" . }}

@@ -3,11 +3,13 @@ name: wazuh
 description: Wazuh is a free and open source security platform that unifies XDR and SIEM protection for endpoints and cloud workloads.
 type: application
 appVersion: 4.14.12
-version: 2.5.7
+version: 2.5.8
 annotations:
   artifacthub.io/prerelease: "false"
   artifacthub.io/category: security
   artifacthub.io/changes: |
+    - kind: fixed
+      description: "Route the manager LoadBalancer by named targetPort so registration/api reach only the master and agents-events only the workers (numeric targetPorts fanned every port out to both node types)"
     - kind: changed
       description: "Update Wazuh manager, indexer and dashboard images to 4.14.12"
     - kind: security
