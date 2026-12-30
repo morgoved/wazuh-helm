@@ -31,7 +31,7 @@ spec:
     # Wazuh Manager
     - ports:
         - protocol: TCP
-          port: {{ include "wazuh.getPortByName" (dict "portName" "api" "ports" .Values.wazuh.master.service.ports) }}
+          port: {{ include "wazuh.api.targetPort" . }}
       to:
         - podSelector:
             matchLabels:

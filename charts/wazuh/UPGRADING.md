@@ -47,7 +47,8 @@ What changes in the values:
   `agent.joinManager.wazuh.group` (now `agent.groups`). `agent.volumes` / `agent.volumeMounts`
   default to empty (the node mounts are built in). With `wazuh.enabled` false, `agent.apiCred`
   must name an API user allowed to create enrollment tokens; it is no longer generated, and the
-  API certificate is verified (`agent.joinManager.caCertificateRef` for a private CA). 4.x
+  API certificate is verified (`agent.joinManager.caCertificateRef` for a private CA).
+  `wazuh.api.endpoint` can name that API instead of `agent.joinManager.managerHost`. 4.x
   agents from the old DaemonSet are not migrated: each node enrolls as a new 5.0 agent.
 - **`wazuh.enabled: false`** now leaves out the manager StatefulSets, Services and policies too,
   whatever `wazuh.master.enabled` and `wazuh.worker.enabled` say.

@@ -1,5 +1,6 @@
 {{- if and .Values.agent.enabled .Values.agent.networkPolicy.enabled }}
 {{- $fullname := include "wazuh.fullname" . }}
+{{- $api := include "wazuh.agent.api" . | fromJson }}
 kind: NetworkPolicy
 apiVersion: networking.k8s.io/v1
 metadata:
@@ -26,11 +27,11 @@ spec:
             matchLabels:
               app: {{ $fullname }}-manager
               node-type: master
-    {{- if include "wazuh.api.customEndpoint" . }}
-    # Wazuh API through wazuh.api.endpoint or the Gateway
+    {{- if $api.custom }}
+    # Wazuh API through agent.joinManager.managerHost, wazuh.api.endpoint or the Gateway
     - ports:
         - protocol: TCP
-          port: {{ include "wazuh.api.clientPort" . }}
+          port: {{ $api.egressPort }}
     {{- end }}
     # Enrollment and events on the workers' HTTPS listener.
     - ports:
@@ -45,7 +46,7 @@ spec:
     # External manager: API and agent listener.
     - ports:
         - protocol: TCP
-          port: {{ .Values.agent.joinManager.apiPort | int }}
+          port: {{ $api.egressPort }}
         - protocol: TCP
           port: {{ .Values.wazuh.manager.ports.agentsHttps }}
     {{- end }}

@@ -1263,9 +1263,9 @@ agent:
   ## @param agent.dnsConfig DNS configuration for the pod.
   dnsConfig: {} # @schema additionalProperties: true; skipProperties: true
 
-  ## @param agent.joinManager.managerHost Host of the master API that mints enrollment tokens. Empty: the bundled master Service.
+  ## @param agent.joinManager.managerHost Host of the master API that mints enrollment tokens. Wins over wazuh.api.endpoint. Empty: wazuh.api.endpoint, by default the bundled master Service.
   ## @param agent.joinManager.apiPort Port of the master API at agent.joinManager.managerHost.
-  ## @param agent.joinManager.caCertificateRef.name ConfigMap (key ca.crt, PEM bundle) trusted for the API certificate at agent.joinManager.managerHost. Empty: the system CAs. The bundled master needs none.
+  ## @param agent.joinManager.caCertificateRef.name ConfigMap (key ca.crt, PEM bundle) trusted for the API certificate the agents verify. Empty: the system CAs with agent.joinManager.managerHost, otherwise as for wazuh.api.endpoint. The bundled master needs none.
   ## @param agent.joinManager.workerHost Address agents connect to (in the token). Must be a name on the manager certificate. Empty: the bundled worker Service.
   joinManager:
     managerHost: ""

@@ -1,16 +1,9 @@
 {{- if .Values.agent.enabled }}
 {{- $fullname := include "wazuh.fullname" . }}
-{{- $join := .Values.agent.joinManager }}
+{{- $api := include "wazuh.agent.api" . | fromJson }}
 {{- $replace := .Values.agent.replaceExisting }}
 {{- if and $replace.enabled (not (regexMatch "^[1-9][0-9]*[smhd]$" (toString $replace.disconnectedFor))) }}
 {{- fail "agent.replaceExisting.disconnectedFor must be a positive duration such as 30m, 1h or 7d" }}
-{{- end }}
-{{- /* CA of the API the agents enroll through. Empty: the system CAs of the agent image. */ -}}
-{{- $apiCA := "" }}
-{{- if $join.caCertificateRef.name }}
-{{- $apiCA = printf "configMap:\n  name: %s\n  items:\n    - key: ca.crt\n      path: ca.crt" $join.caCertificateRef.name }}
-{{- else if and .Values.wazuh.enabled (not $join.managerHost) }}
-{{- $apiCA = include "wazuh.api.caVolumeSource" . }}
 {{- end }}
 apiVersion: apps/v1
 kind: DaemonSet
@@ -111,12 +104,8 @@ spec:
             - name: MANAGER_ADDRESS
               value: {{ .Values.agent.joinManager.workerHost | default (printf "%s-manager-worker.%s.svc" $fullname .Release.Namespace) | quote }}
             - name: API_URL
-              {{- if .Values.agent.joinManager.managerHost }}
-              value: {{ printf "https://%s:%v" .Values.agent.joinManager.managerHost .Values.agent.joinManager.apiPort | quote }}
-              {{- else }}
-              value: {{ printf "https://%s:%s" (include "wazuh.api.clientHost" . | default (printf "%s.%s.svc" $fullname .Release.Namespace)) (include "wazuh.api.clientPort" .) | quote }}
-              {{- end }}
-            {{- if $apiCA }}
+              value: {{ printf "https://%s:%s" $api.host $api.port | quote }}
+            {{- if $api.caVolume }}
             - name: API_CA_FILE
               value: /api-ca/ca.crt
             {{- end }}
@@ -158,7 +147,7 @@ spec:
             - name: config
               mountPath: /agent-config
               readOnly: true
-            {{- if $apiCA }}
+            {{- if $api.caVolume }}
             - name: api-ca
               mountPath: /api-ca
               readOnly: true
@@ -195,7 +184,7 @@ spec:
         - name: config
           configMap:
             name: {{ $fullname }}-agent
-        {{- with $apiCA }}
+        {{- with $api.caVolume }}
         - name: api-ca
           {{- . | nindent 10 }}
         {{- end }}

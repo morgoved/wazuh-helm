@@ -188,7 +188,10 @@ agent:
       name: wazuh-api-ca           # ConfigMap with ca.crt; omit for a public CA
 ```
 
-`managerHost` must be a name on the API certificate.
+`managerHost` must be a name on the API certificate. `wazuh.api.endpoint` (`host`, `port`,
+`caCertificateRef`) works in its place; `workerHost` is needed either way. If both are set,
+`managerHost` wins, with `joinManager.apiPort` and `joinManager.caCertificateRef`. The API URL, the
+mounted CA and the port the agent NetworkPolicy opens all follow the one that is used.
 
 #### Host network (`agent.hostNetwork`)
 
@@ -328,7 +331,10 @@ Service names they need another endpoint, `wazuh.api.endpoint`:
 - The certificate served there is verified with the system CAs, or with the ConfigMap
   `endpoint.caCertificateRef.name` (key `ca.crt`) for a private CA.
 
-The endpoint must be reachable from the pods. The dashboard and agent NetworkPolicies open its port.
+The endpoint must be reachable from the pods. The dashboard and agent NetworkPolicies open its port to
+any destination. A NetworkPolicy sees the pod port, so if the host resolves to an in-cluster Service
+(a Gateway's, for example) whose pods listen on another port, add that port with
+`dashboard.networkPolicy.extraEgresses` and `agent.networkPolicy.extraEgresses`.
 
 `networkPolicyFrom` opens the API pod port on the master NetworkPolicy for the Gateway pods only;
 empty, the port is open to any source once the Gateway is enabled.
@@ -759,9 +765,9 @@ probes, `annotations`, `extraSpec.*`...) and the `cert-manager` sub-chart values
 | `agent.affinity`                                          | affinity                                                                                                                                                                                                                                              | `{}`                                                                                                            |
 | `agent.dnsPolicy`                                         | DNS policy for the pod. Empty: ClusterFirst, or ClusterFirstWithHostNet with agent.hostNetwork.                                                                                                                                                       | `""`                                                                                                            |
 | `agent.dnsConfig`                                         | DNS configuration for the pod.                                                                                                                                                                                                                        | `{}`                                                                                                            |
-| `agent.joinManager.managerHost`                           | Host of the master API that mints enrollment tokens. Empty: the bundled master Service.                                                                                                                                                               | `""`                                                                                                            |
+| `agent.joinManager.managerHost`                           | Host of the master API that mints enrollment tokens. Wins over wazuh.api.endpoint. Empty: wazuh.api.endpoint, by default the bundled master Service.                                                                                                  | `""`                                                                                                            |
 | `agent.joinManager.apiPort`                               | Port of the master API at agent.joinManager.managerHost.                                                                                                                                                                                              | `55000`                                                                                                         |
-| `agent.joinManager.caCertificateRef.name`                 | ConfigMap (key ca.crt, PEM bundle) trusted for the API certificate at agent.joinManager.managerHost. Empty: the system CAs. The bundled master needs none.                                                                                            | `""`                                                                                                            |
+| `agent.joinManager.caCertificateRef.name`                 | ConfigMap (key ca.crt, PEM bundle) trusted for the API certificate the agents verify. Empty: the system CAs with agent.joinManager.managerHost, otherwise as for wazuh.api.endpoint. The bundled master needs none.                                   | `""`                                                                                                            |
 | `agent.joinManager.workerHost`                            | Address agents connect to (in the token). Must be a name on the manager certificate. Empty: the bundled worker Service.                                                                                                                               | `""`                                                                                                            |
 | `agent.apiCred.existingSecret`                            | Secret with API_USERNAME and API_PASSWORD of an API user that may create enrollment tokens. Only used with wazuh.enabled false.                                                                                                                       | `""`                                                                                                            |
 | `agent.apiCred.username`                                  | API user, when the chart creates the Secret (wazuh.enabled false).                                                                                                                                                                                    | `""`                                                                                                            |

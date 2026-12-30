@@ -369,6 +369,11 @@ echo "== the dashboard and the agents call an endpoint the API certificate match
 DASHBOARD_CONFIG=templates/dashboard/configmap.yaml
 DASHBOARD_DEPLOYMENT=templates/dashboard/deployment.yaml
 AGENT_DS=templates/agent/daemonset.yaml
+AGENT_NETPOL=templates/agent/networkpolicy.yaml
+DASHBOARD_NETPOL=templates/dashboard/networkpolicy.yaml
+# Egress ports open to any destination, and those open to the master pods only.
+open_ports() { yq '[.spec.egress[] | select(has("to") | not) | .ports[].port] | join(" ")'; }
+master_ports() { yq '[.spec.egress[] | select(.to[0].podSelector.matchLabels."node-type" == "master") | .ports[].port] | join(" ")'; }
 api_host() { yq '.data."opensearch_dashboards.yml"' | yq '."wazuh_core.hosts".default | .url + ":" + (.port | tostring)'; }
 api_ca() { yq -o=json -I=0 '.spec.template.spec.volumes[] | select(.name == "api-ca") | del(.name) | del(.secret.defaultMode)'; }
 agent_env() { NAME="$1" yq '.spec.template.spec.containers[0].env[] | select(.name == strenv(NAME)) | .value'; }
@@ -398,6 +403,19 @@ assert_eq "endpoint.port overrides it" "$(render_only "$DASHBOARD_CONFIG" "${end
 assert_eq "endpoint.host set to the Gateway host: port 443" "$(render_only "$DASHBOARD_CONFIG" "${no_edge_args[@]}" --set wazuh.api.endpoint.host=wazuh-api.example.com | api_host)" "https://wazuh-api.example.com:443"
 assert_eq "endpoint.caCertificateRef: the dashboard trusts it" "$(render_only "$DASHBOARD_DEPLOYMENT" "${endpoint_args[@]}" | api_ca)" "$endpoint_ca"
 assert_eq "endpoint.caCertificateRef: the agents trust it" "$(render_only "$AGENT_DS" --set agent.enabled=true "${endpoint_args[@]}" | api_ca)" "$endpoint_ca"
+assert_eq "endpoint.port: the agents may reach it" "$(render_only "$AGENT_NETPOL" --set agent.enabled=true "${endpoint_args[@]}" --set wazuh.api.endpoint.port=8443 | open_ports)" "8443"
+assert_eq "endpoint.port: so may the dashboard" "$(render_only "$DASHBOARD_NETPOL" "${endpoint_args[@]}" --set wazuh.api.endpoint.port=8443 | open_ports)" "8443"
+join_args=(--set agent.enabled=true --set agent.joinManager.managerHost=m.example --set-string agent.joinManager.apiPort=9443)
+out=$(render_only "$AGENT_NETPOL" "${join_args[@]}")
+assert_eq "joinManager.managerHost next to the bundled manager: its port is open" "$(open_ports <<<"$out")" "9443"
+assert_eq "joinManager.managerHost: the master pods stay reachable" "$(master_ports <<<"$out")" "55000"
+# The API Service port differs from the pod port: a NetworkPolicy sees the pod port.
+svc_port_args=(--set agent.enabled=true --set-json 'wazuh.master.service.ports=[{"name":"api","protocol":"TCP","port":443,"targetPort":55000}]')
+assert_eq "remapped Service port: the agents call the Service port" "$(render_only "$AGENT_DS" "${svc_port_args[@]}" | agent_env API_URL)" "https://test-wazuh.default.svc:443"
+out=$(render_only "$AGENT_NETPOL" "${svc_port_args[@]}")
+assert_eq "remapped Service port: the agent policy opens the pod port" "$(master_ports <<<"$out")" "55000"
+assert_eq "remapped Service port: and no port to other destinations" "$(open_ports <<<"$out")" ""
+assert_eq "remapped Service port: the dashboard policy opens the pod port" "$(render_only "$DASHBOARD_NETPOL" "${svc_port_args[@]}" | master_ports)" "55000"
 
 echo "== external indexer: one URL for the managers and the dashboard =="
 for host in https://idx.example.com idx.example.com https://idx.example.com/; do
@@ -687,6 +705,22 @@ assert_eq "external manager: verified with the system CAs by default" "$(api_ca 
 out=$(agent_only --show-only "$AGENT_DS" --set agent.joinManager.caCertificateRef.name=edge-ca)
 assert_eq "external manager: a trusted CA can be set" "$(api_ca <<<"$out")" "$endpoint_ca"
 assert_eq "external manager: the entrypoint uses it" "$(agent_env API_CA_FILE <<<"$out")" "/api-ca/ca.crt"
+assert_eq "external manager: its API and agent listener are open" "$(agent_only --show-only "$AGENT_NETPOL" | open_ports)" "55000 1517"
+# wazuh.api.endpoint instead of agent.joinManager.managerHost: URL, CA and egress port follow it.
+ao_endpoint_args=(--set agent.joinManager.managerHost= --set wazuh.api.endpoint.host=api.example.com --set wazuh.api.endpoint.port=443 --set wazuh.api.endpoint.caCertificateRef.name=edge-ca)
+out=$(agent_only --show-only "$AGENT_DS" "${ao_endpoint_args[@]}")
+assert_eq "agent-only with wazuh.api.endpoint: the agents call it" "$(agent_env API_URL <<<"$out")" "https://api.example.com:443"
+assert_eq "agent-only with wazuh.api.endpoint: its CA is mounted" "$(api_ca <<<"$out")" "$endpoint_ca"
+assert_eq "agent-only with wazuh.api.endpoint: the entrypoint uses it" "$(agent_env API_CA_FILE <<<"$out")" "/api-ca/ca.crt"
+assert_eq "agent-only with wazuh.api.endpoint: its port is open, not 55000" "$(agent_only --show-only "$AGENT_NETPOL" "${ao_endpoint_args[@]}" | open_ports)" "443 1517"
+out=$(agent_only --show-only "$AGENT_DS" "${ao_endpoint_args[@]}" --set wazuh.api.endpoint.caCertificateRef.name=)
+assert_eq "agent-only with wazuh.api.endpoint: the system CAs without a CA" "$(api_ca <<<"$out")$(agent_env API_CA_FILE <<<"$out")" ""
+# Both set: agent.joinManager.managerHost wins, and takes nothing from the endpoint.
+ao_both_args=("${ao_endpoint_args[@]}" --set agent.joinManager.managerHost=m.example --set-string agent.joinManager.apiPort=9443)
+out=$(agent_only --show-only "$AGENT_DS" "${ao_both_args[@]}")
+assert_eq "joinManager.managerHost wins over wazuh.api.endpoint" "$(agent_env API_URL <<<"$out")" "https://m.example:9443"
+assert_eq "joinManager.managerHost: the endpoint's CA is not used for it" "$(api_ca <<<"$out")" ""
+assert_eq "joinManager.managerHost: its port is open, not the endpoint's" "$(agent_only --show-only "$AGENT_NETPOL" "${ao_both_args[@]}" | open_ports)" "9443 1517"
 creds_for() { # <enabled component>: the credentials Secret of a release with only that component
   local args=() c
   for c in indexer dashboard wazuh; do args+=(--set "$c.enabled=$([ "$c" = "$1" ] && echo true || echo false)"); done

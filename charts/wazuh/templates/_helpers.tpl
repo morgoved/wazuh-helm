@@ -344,6 +344,34 @@ secret:
 {{- end -}}
 {{- end -}}
 
+{{/*
+The API the agent DaemonSet enrolls through, as a JSON object. The URL, the CA mount and the
+NetworkPolicy egress are all generated from it, so they cannot disagree.
+  host, port    what the agents call: agent.joinManager.managerHost and apiPort if set, else
+                wazuh.api.endpoint as for the dashboard, else the master Service
+  egressPort    the port a NetworkPolicy sees: the pod port behind the master Service, or port
+  custom        true when host is not the master Service
+  caVolume      volume source holding the CA; empty: the system CAs of the agent image
+*/}}
+{{- define "wazuh.agent.api" -}}
+{{- $join := .Values.agent.joinManager -}}
+{{- $api := dict "custom" true "caVolume" "" -}}
+{{- if $join.managerHost -}}
+{{- $_ := set $api "host" $join.managerHost -}}
+{{- $_ := set $api "port" (toString $join.apiPort) -}}
+{{- else -}}
+{{- $_ := set $api "custom" (eq (include "wazuh.api.customEndpoint" .) "true") -}}
+{{- $_ := set $api "host" (include "wazuh.api.clientHost" . | default (printf "%s.%s.svc" (include "wazuh.fullname" .) .Release.Namespace)) -}}
+{{- $_ := set $api "port" (include "wazuh.api.clientPort" .) -}}
+{{- $_ := set $api "caVolume" (include "wazuh.api.caVolumeSource" .) -}}
+{{- end -}}
+{{- if $join.caCertificateRef.name -}}
+{{- $_ := set $api "caVolume" (printf "configMap:\n  name: %s\n  items:\n    - key: ca.crt\n      path: ca.crt" $join.caCertificateRef.name) -}}
+{{- end -}}
+{{- $_ := set $api "egressPort" (ternary $api.port (include "wazuh.api.targetPort" .) $api.custom) -}}
+{{- toJson $api -}}
+{{- end -}}
+
 {{/* Port of the master Service entry named "api" (55000 unless renamed). */}}
 {{- define "wazuh.api.port" -}}
 {{- $port := 55000 -}}
