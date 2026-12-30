@@ -482,6 +482,13 @@ expect_failure "a password under 12 characters fails" render --set credentials.i
 expect_failure "a password over 64 characters fails" render --set credentials.apiPassword=Aa1-$(printf 'x%.0s' $(seq 1 62))
 out=$(render_only "$CREDS" --set wazuh.manager.enrollmentPassword=false --set credentials.enrollmentPassword=null)
 assert_not_contains "no enrollment password needed without password enrollment" "$out" "WAZUH_ENROLLMENT_PASSWORD"
+expect_failure "an enrollment password of 15 bytes fails" render --set credentials.enrollmentPassword=123456789012abc
+out=$(render --set credentials.enrollmentPassword=123456789012abc 2>&1)
+assert_contains "the enrollment password failure names the value and the rule" "$out" "credentials.enrollmentPassword: Wazuh 5.0 needs at least 16 bytes"
+expect_success "an enrollment password of 16 bytes is accepted, without the API password rules" render --set credentials.enrollmentPassword=1234567890123abc
+expect_success "the length counts bytes, not characters" render --set credentials.enrollmentPassword=éééééééé
+expect_success "a short enrollment password is ignored without password enrollment" render --set wazuh.manager.enrollmentPassword=false --set credentials.enrollmentPassword=short
+expect_success "existingSecret: the enrollment password value is not checked" render --set credentials.existingSecret=mine --set credentials.enrollmentPassword=short
 expect_failure "runAsUser on the indexer fails: 5.0 starts as root" render --set indexer.securityContext.runAsUser=1000
 expect_failure "runAsNonRoot on the dashboard fails" render --set dashboard.securityContext.runAsNonRoot=true
 expect_failure "runAsUser on a manager fails" render --set wazuh.master.securityContext.runAsUser=101

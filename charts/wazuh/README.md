@@ -67,10 +67,12 @@ generated: a missing value fails the render.
 | `WAZUH_ENROLLMENT_PASSWORD` | 4.x agent enrollment (port 1515), only with `wazuh.manager.enrollmentPassword` | master |
 | `WAZUH_CLUSTER_KEY` | manager cluster key | managers |
 
-Every password (indexer and API) needs 12 to 64 characters from A-Z a-z 0-9 and
+Every indexer and API password needs 12 to 64 characters from A-Z a-z 0-9 and
 `. , _ + : @ % ^ = ~ -`, with a lowercase and an uppercase letter, a digit and one of the symbols;
-the cluster key exactly 32 characters from A-Z a-z 0-9 (`openssl rand -hex 16`). Both are
-checked at render time.
+the cluster key exactly 32 characters from A-Z a-z 0-9 (`openssl rand -hex 16`).
+The enrollment password needs at least 16 bytes: with a shorter one the manager does not start.
+The chart checks all of this at render time for the `credentials.*` values. It cannot read
+`credentials.existingSecret` while rendering, so make sure that Secret meets the same rules.
 
 The indexer digests its three passwords into `internal_users.yml` itself, so no bcrypt hashes
 are needed. Each component stores its credentials on first start and ignores later changes of
@@ -589,7 +591,7 @@ probes, `annotations`, `extraSpec.*`...) and the `cert-manager` sub-chart values
 | `credentials.indexerManagerPassword`                      | Indexer user wazuh-manager, used by the managers (WAZUH_INDEXER_MANAGER_PASSWORD).                                                                                                                                                                    | `""`                                                                                                            |
 | `credentials.apiPassword`                                 | Wazuh API superuser wazuh (WAZUH_MANAGER_API_PASSWORD).                                                                                                                                                                                               | `""`                                                                                                            |
 | `credentials.apiDashboardPassword`                        | Wazuh API user wazuh-internal-client, used by the dashboard (WAZUH_MANAGER_WUI_PASSWORD).                                                                                                                                                             | `""`                                                                                                            |
-| `credentials.enrollmentPassword`                          | Enrollment password of 4.x agents on port 1515 (WAZUH_ENROLLMENT_PASSWORD), only with wazuh.manager.enrollmentPassword.                                                                                                                               | `""`                                                                                                            |
+| `credentials.enrollmentPassword`                          | Enrollment password of 4.x agents on port 1515 (WAZUH_ENROLLMENT_PASSWORD), at least 16 bytes, only with wazuh.manager.enrollmentPassword.                                                                                                            | `""`                                                                                                            |
 | `credentials.clusterKey`                                  | Manager cluster key, exactly 32 characters from A-Z a-z 0-9 (WAZUH_CLUSTER_KEY).                                                                                                                                                                      | `""`                                                                                                            |
 | `wazuh.enabled`                                           | enable the deployment of wazuh core component                                                                                                                                                                                                         | `true`                                                                                                          |
 | `wazuh.serviceAccount.create`                             | Create service account                                                                                                                                                                                                                                | `false`                                                                                                         |

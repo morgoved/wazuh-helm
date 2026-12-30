@@ -721,7 +721,7 @@ credentials:
   apiPassword: ""
   ## @param credentials.apiDashboardPassword Wazuh API user wazuh-internal-client, used by the dashboard (WAZUH_MANAGER_WUI_PASSWORD).
   apiDashboardPassword: ""
-  ## @param credentials.enrollmentPassword Enrollment password of 4.x agents on port 1515 (WAZUH_ENROLLMENT_PASSWORD), only with wazuh.manager.enrollmentPassword.
+  ## @param credentials.enrollmentPassword Enrollment password of 4.x agents on port 1515 (WAZUH_ENROLLMENT_PASSWORD), at least 16 bytes, only with wazuh.manager.enrollmentPassword.
   enrollmentPassword: ""
   ## @param credentials.clusterKey Manager cluster key, exactly 32 characters from A-Z a-z 0-9 (WAZUH_CLUSTER_KEY).
   clusterKey: ""
