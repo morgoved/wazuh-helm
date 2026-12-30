@@ -287,8 +287,18 @@ spec:
             {{- toYaml . | nindent 12 }}
             {{- end }}
           ports:
-            {{- range $v.service.ports }}
-            - containerPort: {{ .targetPort | default .port }}
+            {{- /* containerPort is the real backend port the process listens on (targetPort),
+                   not the Service-facing .port: the manager LoadBalancer references these ports
+                   by name, and a named targetPort resolves to the pod's containerPort number.
+                   Single-node (no workers): the master also serves agent events, so it must
+                   declare the worker ports by name for the LoadBalancer's named targetPort to
+                   resolve on this pod. In cluster mode these names live on the workers only. */}}
+            {{- $ports := $v.service.ports }}
+            {{- if and (eq $type "master") (not $root.Values.wazuh.worker.enabled) }}
+            {{- $ports = concat $ports $root.Values.wazuh.worker.service.ports }}
+            {{- end }}
+            {{- range $ports }}
+            - containerPort: {{ if regexMatch "^[0-9]+$" (toString .targetPort) }}{{ .targetPort | int }}{{ else }}{{ .port }}{{ end }}
               name: {{ .name }}
             {{- end }}
             - containerPort: {{ $root.Values.wazuh.service.port }}

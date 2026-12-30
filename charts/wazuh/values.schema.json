@@ -840,6 +840,9 @@
                 "enabled": {
                   "type": "boolean"
                 },
+                "enabledSslProtocols": {
+                  "type": "array"
+                },
                 "exchangeKey": {
                   "type": "string"
                 },
@@ -1782,6 +1785,9 @@
             },
             "loadBalancerSourceRanges": {
               "type": "array"
+            },
+            "nameOverride": {
+              "type": "string"
             },
             "ports": {
               "type": "array",
