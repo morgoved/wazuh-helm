@@ -1,4 +1,4 @@
-{{- if .Values.wazuh.worker.enabled }}
+{{- if and .Values.wazuh.enabled .Values.wazuh.worker.enabled }}
 {{- if .Values.wazuh.worker.pdb.enabled }}
 kind: PodDisruptionBudget
 apiVersion: policy/v1

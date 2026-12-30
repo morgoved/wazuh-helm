@@ -31,12 +31,18 @@ spec:
     # Wazuh Manager
     - ports:
         - protocol: TCP
-          port: {{ include "wazuh.getPortByName" (dict "portName" "api" "ports" .Values.wazuh.master.service.ports) }}
+          port: {{ include "wazuh.api.targetPort" . }}
       to:
         - podSelector:
             matchLabels:
               app: {{ include "wazuh.fullname" . }}-manager
               node-type: master
+    {{- if include "wazuh.api.customEndpoint" . }}
+    # Wazuh API through wazuh.api.endpoint or the Gateway
+    - ports:
+        - protocol: TCP
+          port: {{ include "wazuh.api.clientPort" . }}
+    {{- end }}
     # DNS
     {{- include "wazuh.networkPolicy.dnsEgress" . | nindent 4 }}
     {{- with .Values.dashboard.networkPolicy.extraEgresses }}

@@ -1,4 +1,4 @@
-{{- if .Values.wazuh.worker.enabled }}
+{{- if and .Values.wazuh.enabled .Values.wazuh.worker.enabled }}
 {{- if .Values.wazuh.worker.networkPolicy.enabled -}}
 kind: NetworkPolicy
 apiVersion: networking.k8s.io/v1

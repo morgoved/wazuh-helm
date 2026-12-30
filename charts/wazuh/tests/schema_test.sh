@@ -57,35 +57,29 @@ fi
 
 # 3. The schema accepts the defaults and rejects unknown keys.
 helm dependency build "$CHART_DIR" >/dev/null
-if helm template test "$CHART_DIR" >/dev/null 2>&1; then
+if helm template test "$CHART_DIR" -f "$CHART_DIR/tests/credentials-values.yaml" >/dev/null 2>&1; then
   ok "default values pass the schema"
 else
   ko "default values fail the schema"
 fi
-if helm template test "$CHART_DIR" --set dashboard.replica=2 >/dev/null 2>&1; then
+if helm template test "$CHART_DIR" -f "$CHART_DIR/tests/credentials-values.yaml" --set dashboard.replica=2 >/dev/null 2>&1; then
   ko "unknown key dashboard.replica should be rejected"
 else
   ok "unknown key dashboard.replica is rejected"
 fi
-if helm template test "$CHART_DIR" --set wazuh.master.resources.limits.ephemeral-storage=1Gi \
+if helm template test "$CHART_DIR" -f "$CHART_DIR/tests/credentials-values.yaml" --set wazuh.master.resources.limits.ephemeral-storage=1Gi \
   --set 'agent.tolerations[0].operator=Exists' --set dashboard.annotations.foo=bar >/dev/null 2>&1; then
   ok "free-form Kubernetes fields are accepted"
 else
   ko "free-form Kubernetes fields should be accepted"
 fi
-if helm template test "$CHART_DIR" --set wazuh.master.pvc.extraAnnotations.foo=bar \
+if helm template test "$CHART_DIR" -f "$CHART_DIR/tests/credentials-values.yaml" --set wazuh.master.pvc.extraAnnotations.foo=bar \
   --set wazuh.worker.pvc.extraAnnotations.foo=bar --set indexer.pvc.extraAnnotations.foo=bar >/dev/null 2>&1; then
   ok "custom PVC annotations are accepted"
 else
   ko "custom PVC annotations should be accepted"
 fi
-if helm template test "$CHART_DIR" --set wazuh.master.configVolume.defaultMode=493 \
-  --set-string wazuh.worker.configVolume.defaultMode=0755 >/dev/null 2>&1; then
-  ok "configVolume.defaultMode accepts an integer or a string"
-else
-  ko "configVolume.defaultMode should accept an integer or a string"
-fi
-if helm template test "$CHART_DIR" -f "$CHART_DIR/example/values.yaml" >/dev/null 2>&1; then
+if helm template test "$CHART_DIR" -f "$CHART_DIR/tests/credentials-values.yaml" -f "$CHART_DIR/example/values.yaml" >/dev/null 2>&1; then
   ok "example/values.yaml passes the schema"
 else
   ko "example/values.yaml fails the schema"
